@@ -1,18 +1,21 @@
 """Run with: python -m unittest test_lifeboat"""
 import json
 import os
+import shutil
 import tempfile
 import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 TMP = Path(tempfile.mkdtemp())
-os.environ.update(LIFEBOAT_DATA=str(TMP / "data"), LIFEBOAT_POLL="0.02", LIFEBOAT_AGENT_LIMIT="1", TZ="Europe/Amsterdam")
+os.environ.update(LIFEBOAT_DATA=str(TMP / "data"), LIFEBOAT_POLL="0.02", LIFEBOAT_AGENT_LIMIT="1", LIFEBOAT_RETRY_WAIT="0", TZ="Europe/Amsterdam")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app as web  # noqa: E402
+import cloud  # noqa: E402
 import db  # noqa: E402
 import engine  # noqa: E402
 from mock_nimbus import TOKEN, G, Nimbus, Proxmox  # noqa: E402
@@ -30,11 +33,11 @@ class Lifeboat(unittest.TestCase):
         cls.ctx.__exit__(None, None, None)
 
     def setUp(self):
-        for t in ("items", "runs", "jobs", "servers"):
+        for t in ("items", "runs", "jobs", "servers", "clouds", "shares"):
             db.run(f"DELETE FROM {t}")
         engine.forget_cache()
         web.failures.clear()
-        db.run("DELETE FROM settings WHERE key LIKE 'nimbus%'")
+        db.run("DELETE FROM settings WHERE key<>'password'")
         self.pve = Proxmox()
         self.nimbus = Nimbus({7: ("pve1", self.pve)})
         self.sid = 7
@@ -128,6 +131,9 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual(r["status"], "failed")
         self.assertEqual([i["status"] for i in r["items"]], ["ok", "failed", "ok", "ok"])
         self.assertIn("job errors", r["log"])
+        days = self.ok("GET", "state")["days"]
+        self.assertEqual(len(days), 14)
+        self.assertEqual((days[-1]["ok"], days[-1]["failed"], days[0]["ok"]), (3, 1, 0))
 
     def test_missing_vm_and_warnings(self):
         self.pve.fail[("vzdump", 100)] = "WARNINGS: 1"
@@ -237,6 +243,106 @@ class Lifeboat(unittest.TestCase):
         state = self.ok("GET", "state?fresh=true")
         self.assertIn("cannot reach", next(s for s in state["servers"] if s["name"] == "off")["error"])
         self.assertEqual(len(state["vms"]), 4)
+
+    def connect_folder(self):
+        """A folder as cloud and a folder as NAS share, so that the real rclone runs without internet."""
+        base = Path(tempfile.mkdtemp())
+        self.pve.dump = base / "nas" / "dump"
+        settings = json.dumps({"path": str(base / "cloud"), "where": "test"})
+        self.cid = db.run("INSERT INTO clouds (name,type,settings,key) VALUES ('Offsite','folder',?,'a-key')", settings)
+        db.run("INSERT INTO shares VALUES (7,'nas-backup','',?,'','','','')", str(base / "nas"))
+        return base
+
+    @unittest.skipUnless(shutil.which(cloud.RCLONE), "needs rclone")
+    def test_cloud_copy_and_back(self):
+        base = self.connect_folder()
+        old = [self.pve.add_backup(100, "nas-backup", time.time() - d * 86400) for d in (3, 2, 1)]
+        jid = self.ok("POST", "jobs", **self.job(vmids=[100], cloud_id=self.cid, cloud_keep=2))["id"]
+        for _ in range(3):
+            self.wait(self.ok("POST", f"jobs/{jid}/run")["run"])
+            r = self.wait(db.row("SELECT MAX(id) id FROM runs WHERE kind='copy'")["id"])
+            self.assertEqual(r["status"], "ok", r["log"])
+            time.sleep(1)  # backup names have a resolution of one second
+        state = self.ok("GET", "state")
+        self.assertEqual([c["vmid"] for c in state["copies"]], [100, 100])
+        self.assertTrue(next(v for v in state["vms"] if v["vmid"] == 100)["cloud"])
+        self.assertNotIn("a-key", json.dumps(state))
+        files = [f for f in (base / "cloud").rglob("*") if f.is_file()]
+        self.assertEqual(len(files), 2)
+        # Encrypted: the content is not that of the original.
+        path = state["copies"][0]["path"]
+        name = path.rsplit("/", 1)[1]
+        original = (self.pve.dump / name).read_bytes()
+        self.assertNotIn(original[:1000], files[0].read_bytes() + files[1].read_bytes())
+        # The NAS lost it; get it back from the cloud.
+        (self.pve.dump / name).unlink()
+        half = self.pve.dump / f"{name}.0a1b2c3d.partial"
+        half.write_bytes(b"x")
+        r = self.wait(self.ok("POST", "clouds/fetch", cloud_id=self.cid, path=path, server_id=7, storage="nas-backup")["run"])
+        self.assertEqual(r["status"], "ok", r["log"])
+        self.assertEqual((self.pve.dump / name).read_bytes(), original)
+        self.assertFalse(half.exists())
+        self.assertEqual(self.pve.backups[f"nas-backup:backup/{name}"]["protected"], 1)
+        self.assertEqual(self.req("DELETE", f"clouds/{self.cid}").status_code, 409)
+        self.assertEqual(len(old), 3)
+
+    @unittest.skipUnless(shutil.which(cloud.RCLONE), "needs rclone")
+    def test_failed_copy_keeps_the_older_copies(self):
+        base = self.connect_folder()
+        jid = self.ok("POST", "jobs", **self.job(vmids=[100], cloud_id=self.cid, cloud_keep=1))["id"]
+        self.wait(self.ok("POST", f"jobs/{jid}/run")["run"])
+        self.wait(db.row("SELECT MAX(id) id FROM runs WHERE kind='copy'")["id"])
+        self.pve.dump = None  # the next backup does not reach the share
+        time.sleep(1)
+        self.assertEqual(self.wait(self.ok("POST", f"jobs/{jid}/run")["run"])["status"], "ok")
+        self.assertEqual(self.wait(db.row("SELECT MAX(id) id FROM runs WHERE kind='copy'")["id"])["status"], "failed")
+        self.assertEqual(len([f for f in (base / "cloud").rglob("*") if f.is_file()]), 1)
+
+    def test_job_needs_access_for_the_cloud(self):
+        cid = db.run("INSERT INTO clouds (name,type,settings,key) VALUES ('x','folder','{}','k')")
+        self.assertIn("cloud access", self.req("POST", "jobs", **self.job(cloud_id=cid)).json()["detail"])
+
+    def test_cloud_sign_in(self):
+        for bad in ("http://a.sharepoint.com/sites/x", "https://evil.com/sites/x", "https://a.sharepoint.com.evil.com/sites/x"):
+            r = self.req("POST", "clouds", name="M", type="microsoft", client_id="a", client_secret="b", tenant="t", site=bad)
+            self.assertEqual(r.status_code, 400, bad)
+        url = self.ok("POST", "clouds/google-url", name="G", type="google", client_id="a", client_secret="b")["url"]
+        self.assertIn("drive.file", url)
+        r = self.req("POST", "clouds", name="G", type="google", client_id="a", client_secret="b", address="http://localhost:53682/?state=wrong&code=1")
+        self.assertIn("not the address", r.json()["detail"])
+
+    def test_quick_backup_and_protection(self):
+        r = self.wait(self.ok("POST", "vms/backup", server_id=7, vmid=101, storage="nas-backup", protect=True)["run"])
+        self.assertEqual(r["status"], "ok", r["log"])
+        call = next(q for m, p, q in self.pve.calls if p.endswith("/vzdump"))
+        self.assertEqual((call["prune-backups"], call["protected"]), ("keep-all=1", "1"))
+        volid = next(iter(self.pve.backups))
+        self.ok("POST", "points/protect", server_id=7, volid=volid, on=False)
+        self.assertEqual(self.pve.backups[volid]["protected"], 0)
+
+    def test_retry_after_a_failure(self):
+        self.pve.fail[("vzdump", 101)] = "locked"
+        with mock.patch.object(engine.Run, "sleep", lambda *_: self.pve.fail.clear()):
+            r = self.run_job(vmids=[100, 101])
+        self.assertEqual((r["status"], [i["status"] for i in r["items"]]), ("ok", ["ok", "ok"]), r["log"])
+        self.assertEqual(len([1 for m, p, q in self.pve.calls if p.endswith("/vzdump")]), 3)
+
+    def test_mail(self):
+        sent = []
+        settings = dict(host="smtp.example.com", username="u", password="hush", sender="a@example.com", to="b@example.com", when="always")
+        with mock.patch.object(engine, "send_mail", lambda s, subject, body: sent.append((s["password"], subject, body))):
+            self.ok("POST", "mail", **settings)
+            self.assertNotIn("hush", self.c.get("/api/state").text)
+            self.assertEqual(self.req("POST", "mail", **{**settings, "host": "other.example.com", "password": ""}).status_code, 422)
+            self.run_job(vmids=[100])
+            for _ in range(50):
+                if len(sent) > 1:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(sent[-1][1], "[Lifeboat] Nightly successful")
+            self.assertIn("Backup of dc01: successful", sent[-1][2])
+            self.ok("POST", "mail", **{**settings, "password": "", "when": "problems"})
+            self.assertEqual(sent[-1][0], "hush")
 
     def test_schedule_and_daylight_saving(self):
         ts = lambda *a: datetime(*a, tzinfo=engine.TZ).timestamp()  # noqa: E731

@@ -3,14 +3,18 @@ import json
 import os
 import re
 import secrets
+import smtplib
+import ssl
 import threading
 import time
 import urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
+import cloud as clouds
 from db import db, row, rows, run as execute, setting
 from pve import PVE, PVEError, nimbus
 
@@ -19,10 +23,11 @@ POLL = float(os.environ.get("LIFEBOAT_POLL", "3"))
 OFFLINE_LIMIT = 600  # seconds a host may be unreachable before a running task counts as failed
 AGENT_LIMIT = float(os.environ.get("LIFEBOAT_AGENT_LIMIT", "300"))
 TEST_PREFIX = "restore-test-"
+RETRY_WAIT = float(os.environ.get("LIFEBOAT_RETRY_WAIT", "600"))
 REMOTE_TYPES = {"nfs", "cifs", "pbs", "cephfs", "glusterfs"}
 DISK = re.compile(r"^(scsi|virtio|sata|ide|efidisk|tpmstate|rootfs|mp)\d*$")
 
-server_locks = defaultdict(threading.Lock)  # one run per server at a time
+locks = defaultdict(threading.Lock)  # one run at a time per server, and one copy at a time per cloud
 cancelled = set()
 
 
@@ -167,6 +172,17 @@ def next_run(days, at, after=None):
             return moment.timestamp()
 
 
+def backups_per_day(days=14):
+    """Results of VM backups per local day, oldest first, days without backups included."""
+    today = datetime.now(TZ).date()
+    out = {today - timedelta(days=n): {"ok": 0, "warning": 0, "failed": 0} for n in reversed(range(days))}
+    for r in rows("SELECT status, finished FROM items WHERE kind='backup' AND finished>?", time.time() - (days + 1) * 86400):
+        day = datetime.fromtimestamp(r["finished"], TZ).date()
+        if day in out and r["status"] in out[day]:
+            out[day][r["status"]] += 1
+    return [{"day": d.strftime("%a %-d %b"), **n} for d, n in out.items()]
+
+
 def scheduler():
     while True:
         try:
@@ -211,16 +227,16 @@ class Run:
             time.sleep(min(1, max(0, until - time.time())))
 
 
-def start(kind, title, server_id, work, *args, job_id=None):
+def start(kind, title, server_id, work, *args, job_id=None, lock=None):
     run_id = execute("INSERT INTO runs (kind,title,job_id,server_id,status,queued) VALUES (?,?,?,?,'queued',?)",
                      kind, title, job_id, server_id, time.time())
-    threading.Thread(target=_run, args=(Run(run_id, server_id), title, work, args), daemon=True).start()
+    threading.Thread(target=_run, args=(Run(run_id, server_id), title, work, args, lock or server_id), daemon=True).start()
     return run_id
 
 
-def _run(run, title, work, args):
+def _run(run, title, work, args, lock):
     status = "failed"
-    with server_locks[run.server_id]:
+    with locks[lock]:
         try:
             run.check()
             execute("UPDATE runs SET status='running', started=? WHERE id=?", time.time(), run.id)
@@ -239,13 +255,49 @@ def _run(run, title, work, args):
                     left, time.time(), run.id)
             execute("UPDATE runs SET status=?, finished=? WHERE id=?", status, time.time(), run.id)
             forget_cache()
-    if status in ("failed", "warning"):
+    if status != "cancelled":
         notify(run.id, title, status)
 
 
+KINDS = {"backup": "Backup", "restore": "Restore", "test": "Restore test", "copy": "Cloud copy", "fetch": "Download"}
+RESULTS = {"ok": "successful", "warning": "finished with warnings", "failed": "failed"}
+
+
+def send_mail(settings, subject, body):
+    message = EmailMessage()
+    message["Subject"], message["From"], message["To"] = subject, settings["sender"], settings["to"]
+    message.set_content(body)
+    kind = smtplib.SMTP_SSL if settings["security"] == "ssl" else smtplib.SMTP
+    with kind(settings["host"], settings["port"], timeout=20) as smtp:
+        if settings["security"] == "starttls":
+            smtp.starttls(context=ssl.create_default_context())
+        if settings["username"]:
+            smtp.login(settings["username"], settings["password"])
+        smtp.send_message(message)
+
+
+def mail_report(run_id, title, status):
+    settings = json.loads(setting("mail", "null"))
+    if not settings or (status == "ok" and settings["when"] != "always"):
+        return
+    items = rows("SELECT * FROM items WHERE run_id=? ORDER BY id", run_id)
+    lines = [f"{title}: {RESULTS[status]}", ""]
+    for i in items:
+        took = f", {(i['finished'] - i['started']) / 60:.0f} min" if i["finished"] and i["started"] else ""
+        lines.append(f"- {KINDS[i['kind']]} of {i['name']}: {RESULTS.get(i['status'], i['status'])}{took}"
+                     + (f". {i['message']}" if i["message"] else ""))
+    if status != "ok":
+        lines += ["", "Log:", row("SELECT log FROM runs WHERE id=?", run_id)["log"][-4000:]]
+    try:
+        send_mail(settings, f"[Lifeboat] {title} {RESULTS[status]}", "\n".join(lines))
+    except (OSError, smtplib.SMTPException) as e:
+        execute("UPDATE runs SET log=log||? WHERE id=?", f"Mail could not be sent: {e}\n", run_id)
+
+
 def notify(run_id, title, status):
+    mail_report(run_id, title, status)
     url = setting("webhook")
-    if not url:
+    if not url or status == "ok":
         return
     bad = rows("SELECT name,kind,message FROM items WHERE run_id=? AND status NOT IN ('ok','cancelled')", run_id)
     text = f"Lifeboat: {title} {status}. " + "; ".join(f"{b['name']} ({b['kind']}): {b['message']}" for b in bad)
@@ -293,6 +345,35 @@ def wait_task(run, pve, node, upid, cancellable=True):
 
 # ---------- backup ----------
 
+def backup_vm(run, pve, vm, vmid, item, storage, mode, compress, prune, **extra):
+    """One VM; returns its result and never raises for a failed backup."""
+    run.check()
+    run.begin(item)
+    try:
+        if not vm:
+            raise PVEError("This VM no longer exists on the host", 404)
+        run.log(f"{vm['name']} ({vmid}): backup started")
+        upid = pve.post("nodes", vm["node"], "vzdump", **{
+            "vmid": vmid, "storage": storage, "mode": mode, "compress": compress,
+            "prune-backups": prune, "notes-template": "{{guestname}}", **extra})
+        clean = wait_task(run, pve, vm["node"], upid)
+        run.end(item, "ok" if clean else "warning", "" if clean else "Finished with warnings, see the log")
+        run.log(f"{vm['name']} ({vmid}): backup finished")
+        return "ok" if clean else "warning"
+    except PVEError as e:
+        run.end(item, "failed", str(e))
+        run.log(f"ERROR  VM {vmid}: {e}")
+        return "failed"
+
+
+def quick_backup(run, vmid, storage, protect):
+    """Outside any job. Deletes nothing: keep-all."""
+    srv = server(run.server_id)
+    vm = next((v for v in inventory(srv)["vms"] if v["vmid"] == vmid), None)
+    item = run.item("backup", vmid, vm["name"] if vm else f"VM {vmid}")
+    return backup_vm(run, PVE(srv), vm, vmid, item, storage, "snapshot", "zstd", "keep-all=1", **({"protected": 1} if protect else {}))
+
+
 def backup_job(run, job_id):
     job = row("SELECT * FROM jobs WHERE id=?", job_id)
     srv = server(job["server_id"])
@@ -305,28 +386,21 @@ def backup_job(run, job_id):
     keep = json.loads(job["keep"])
     prune = ",".join(f"keep-{k}={n}" for k, n in keep.items() if n)
     todo = [(v, run.item("backup", v, vms[v]["name"] if v in vms else f"VM {v}")) for v in wanted]
-    results, good = [], []
     run.log(f"Backing up {len(todo)} VM(s) to {job['storage']}")
-    for vmid, item in todo:
-        run.check()
-        run.begin(item)
-        vm = vms.get(vmid)
-        try:
-            if not vm:
-                raise PVEError("This VM no longer exists on the host", 404)
-            run.log(f"{vm['name']} ({vmid}): backup started")
-            upid = pve.post("nodes", vm["node"], "vzdump", **{
-                "vmid": vmid, "storage": job["storage"], "mode": job["mode"], "compress": job["compress"],
-                "prune-backups": prune, "notes-template": "{{guestname}}"})
-            clean = wait_task(run, pve, vm["node"], upid)
-            results.append("ok" if clean else "warning")
-            good.append(vm)
-            run.end(item, results[-1], "" if clean else "Finished with warnings, see the log")
-            run.log(f"{vm['name']} ({vmid}): backup finished")
-        except PVEError as e:
-            results.append("failed")
-            run.end(item, "failed", str(e))
-            run.log(f"ERROR  VM {vmid}: {e}")
+    outcome = {}
+    for attempt in (1, 2):
+        for vmid, item in todo:
+            outcome[vmid] = backup_vm(run, pve, vms.get(vmid), vmid, item, job["storage"], job["mode"], job["compress"], prune)
+        todo = [(v, item) for v, item in todo if outcome[v] == "failed" and v in vms]
+        if attempt == 2 or not todo:
+            break
+        run.log(f"{len(todo)} VM(s) failed. Trying again in {RETRY_WAIT / 60:.0f} minutes")
+        run.sleep(RETRY_WAIT)
+    results = list(outcome.values())
+    good = [vms[v] for v, result in outcome.items() if result != "failed"]
+    if job["cloud_id"] and good:
+        start("copy", f"{job['name']} to cloud", srv["id"], copy_run, dict(job), good, lock=f"cloud{job['cloud_id']}")
+        run.log("The copy to the cloud runs separately, see History")
     if job["test_storage"] and good:
         good = [v for v in good if not v["template"]]
         # Test one VM per run: the one whose last test is the longest ago.
@@ -341,6 +415,116 @@ def backup_job(run, job_id):
                 run.log(f"ERROR  No restore point found for {vm['name']} after its backup")
                 results.append("failed")
     return "failed" if "failed" in results else "warning" if "warning" in results else "ok"
+
+
+# ---------- cloud ----------
+
+def get_cloud(cloud_id):
+    found = row("SELECT * FROM clouds WHERE id=?", cloud_id)
+    if not found:
+        raise PVEError("This cloud is no longer connected", 404)
+    return found
+
+
+def get_share(server_id, storage):
+    found = row("SELECT * FROM shares WHERE server_id=? AND storage=?", server_id, storage)
+    if not found:
+        raise PVEError(f"Lifeboat cannot read {storage} yet. Set its cloud access under Storage.", 400)
+    return found
+
+
+def file_name(volid):
+    return volid.rsplit("/", 1)[-1]
+
+
+def moving(run, item):
+    """Shows the progress of a transfer on its line."""
+    def show(done, total, speed):
+        if total:
+            left = f", {(total - done) / speed / 60:.0f} min left" if speed else ""
+            execute("UPDATE items SET message=? WHERE id=?",
+                    f"{done / total * 100:.0f}% of {gib(total)}, {speed * 8 / 1e6:.0f} Mbit/s{left}", item)
+    return show
+
+
+def copy_run(run, job, vms):
+    """Copies the newest backup of each VM to the cloud, then removes copies above the number to keep."""
+    srv, cloud = server(job["server_id"]), get_cloud(job["cloud_id"])
+    todo = [(v, run.item("copy", v["vmid"], v["name"])) for v in vms]
+    share = get_share(srv["id"], job["storage"])
+    env = {**clouds.cloud_env(cloud), **clouds.share_env(share)}
+    points = [p for p in restore_points(srv)[0] if p["storage"] == job["storage"]]
+    host, results = clouds.slug(srv["name"]), []
+    for vm, item in todo:
+        run.check()
+        run.begin(item)
+        try:
+            point = next((p for p in points if p["vmid"] == vm["vmid"]), None)
+            if not point:
+                raise PVEError("There is no backup to copy", 404)
+            if cloud["type"] == "microsoft" and point["size"] > clouds.MICROSOFT_MAX:
+                raise PVEError(f"This backup is {gib(point['size'])}; Microsoft accepts files up to 250 GB", 400)
+            name = file_name(point["volid"])
+            run.log(f"{vm['name']}: copying {name} ({gib(point['size'])}) to {cloud['name']}")
+            clouds.transfer(env, clouds.share_path(share, name), f"dst:{host}/{vm['vmid']}-{clouds.slug(vm['name'])}/{name}",
+                            moving(run, item), lambda: run.id in cancelled, cloud["upload_limit"])
+            run.check()
+            results.append("ok")
+            run.end(item, "ok", gib(point["size"]))
+            run.log(f"{vm['name']}: copied")
+        except PVEError as e:
+            results.append("failed")
+            run.end(item, "failed", str(e))
+            run.log(f"ERROR  {vm['name']}: {e}")
+    clouds.sync(cloud, TZ)
+    for vm in [v for (v, _), result in zip(todo, results) if result == "ok"]:
+        old = rows("SELECT path FROM cloud_files WHERE cloud_id=? AND host=? AND vmid=? ORDER BY time DESC",
+                   cloud["id"], host, vm["vmid"])[max(1, job["cloud_keep"] or 1):]
+        for f in old:
+            try:
+                clouds.ask(env, "deletefile", f"dst:{f['path']}")
+                execute("DELETE FROM cloud_files WHERE cloud_id=? AND path=?", cloud["id"], f["path"])
+                run.log(f"Removed old copy {f['path']}")
+            except PVEError as e:
+                results.append("warning")
+                run.log(f"WARNING  Old copy {f['path']} could not be removed: {e}")
+    return "failed" if "failed" in results else "warning" if "warning" in results else "ok"
+
+
+def fetch_run(run, cloud_id, path, storage):
+    """Brings a copy back to a backup storage, where it is an ordinary restore point again."""
+    cloud, srv = get_cloud(cloud_id), server(run.server_id)
+    f = row("SELECT * FROM cloud_files WHERE cloud_id=? AND path=?", cloud_id, path)
+    if not f:
+        raise PVEError("This copy is no longer in the cloud", 404)
+    item = run.item("fetch", f["vmid"], f["name"])
+    run.begin(item)
+    share, name = get_share(srv["id"], storage), file_name(path)
+    env = {**clouds.cloud_env(cloud), **clouds.share_env(share)}
+    try:
+        run.log(f"Downloading {name} ({gib(f['size'])}) to {storage}")
+        clouds.transfer(env, f"dst:{path}", clouds.share_path(share, name), moving(run, item), lambda: run.id in cancelled)
+        run.check()
+        point = next((p for p in restore_points(srv)[0] if p["storage"] == storage and file_name(p["volid"]) == name), None)
+        if not point:
+            raise PVEError(f"The file is on the share, but Proxmox does not see it on {storage}. Is it the same folder?", 400)
+        # An old backup would otherwise be the first that the next job cleans up.
+        protect(srv, point, True)
+    except PVEError as e:
+        run.end(item, "failed", str(e))
+        raise
+    finally:
+        try:  # half a file that a stopped or failed download leaves behind
+            clouds.ask(env, "delete", clouds.share_path(share), "--include", f"{name}.*.partial")
+        except PVEError as e:
+            run.log(f"WARNING  Could not check for a half file on {storage}: {e}")
+    run.end(item, "ok", f"On {storage}, protected")
+    run.log("Ready to restore under Restore points")
+    return "ok"
+
+
+def protect(srv, point, on):
+    PVE(srv).put("nodes", point["node"], "storage", point["storage"], "content", point["volid"], protected=int(on))
 
 
 # ---------- restore ----------

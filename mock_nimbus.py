@@ -1,5 +1,6 @@
 """Imitates Nimbus with Proxmox hosts behind it, as far as Lifeboat uses them. For tests only."""
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +14,7 @@ class Proxmox:
     def __init__(self, task_time=0.05):
         self.task_time, self.calls, self.tasks, self.fail = task_time, [], {}, {}
         self.mem_free = 40 * G
+        self.dump = None
         self.guests = {
             100: self.vm("qemu", "dc01", agent="1", net0="virtio=AA:BB:CC:00:00:01,bridge=vmbr0,tag=20", scsi0="local-lvm:vm-100-disk-0,size=60G", onboot="1", hostpci0="0000:01:00"),
             101: self.vm("qemu", "docker01", agent="enabled=1,fstrim_cloned_disks=1", net0="virtio=AA:BB:CC:00:00:02,bridge=vmbr0", net1="virtio=AA:BB:CC:00:00:03,bridge=vmbr1,link_down=0", scsi0="local-lvm:vm-101-disk-0,size=80G", scsi1="local-lvm:vm-101-disk-1,backup=0,size=4T"),
@@ -70,12 +72,14 @@ class Proxmox:
                 t["work"] = None
             return {"status": "stopped", "exitstatus": t["exit"]}
         if p == ["vzdump"]:
-            assert set(q) <= {"vmid", "storage", "mode", "compress", "prune-backups", "notes-template"}, q
+            assert set(q) <= {"vmid", "storage", "mode", "compress", "prune-backups", "notes-template", "protected"}, q
             vmid = int(q["vmid"])
-            return self.task("vzdump", vmid, lambda: self.add_backup(vmid, q["storage"]))
+            return self.task("vzdump", vmid, lambda: self.add_backup(vmid, q["storage"], protected=int(q.get("protected", 0))))
         if p == ["vzdump", "extractconfig"]:
             return self.backups[q["volume"]]["config"] + "\n[snap1]\nmemory: 999999\n"
         if p[0] == "storage":
+            if method == "PUT":
+                return self.backups[p[3]].update(protected=int(q["protected"]))
             if method == "DELETE":
                 return self.backups.pop(p[3]) and None
             return [{k: v for k, v in b.items() if k != "config"} for b in self.backups.values() if b["volid"].startswith(p[1] + ":")]
@@ -124,13 +128,16 @@ class Proxmox:
             return {}
         raise Exception(f"mock: unknown call {method} {p}")
 
-    def add_backup(self, vmid, storage, at=None, size=None):
+    def add_backup(self, vmid, storage, at=None, size=None, protected=0):
         at = at or time.time()
         g = self.guests[vmid]
         ext = "tar.zst" if g["type"] == "lxc" else "vma.zst"
         volid = f"{storage}:backup/vzdump-{g['type']}-{vmid}-{time.strftime('%Y_%m_%d-%H_%M_%S', time.gmtime(at))}.{ext}"
-        self.backups[volid] = {"volid": volid, "vmid": vmid, "ctime": int(at), "size": size or 12 * G, "notes": g["name"],
+        self.backups[volid] = {"volid": volid, "vmid": vmid, "ctime": int(at), "size": size or 12 * G, "notes": g["name"], "protected": protected,
                                "config": "\n".join(f"{k}: {v}" for k, v in g["config"].items())}
+        if self.dump:  # the same files as Lifeboat sees them over the share
+            self.dump.mkdir(parents=True, exist_ok=True)
+            (self.dump / volid.rsplit("/", 1)[1]).write_bytes(os.urandom(200_000))
         return volid
 
 

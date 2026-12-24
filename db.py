@@ -27,6 +27,17 @@ CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   kind TEXT NOT NULL, server_id INTEGER NOT NULL, vmid INTEGER NOT NULL, name TEXT NOT NULL,
   status TEXT NOT NULL, message TEXT NOT NULL DEFAULT '', started REAL, finished REAL);
+CREATE TABLE IF NOT EXISTS clouds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, type TEXT NOT NULL,
+  settings TEXT NOT NULL, key TEXT NOT NULL, upload_limit INTEGER NOT NULL DEFAULT 0, synced REAL);
+CREATE TABLE IF NOT EXISTS cloud_files (
+  cloud_id INTEGER NOT NULL REFERENCES clouds(id) ON DELETE CASCADE, path TEXT NOT NULL,
+  host TEXT NOT NULL, vmid INTEGER NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL,
+  time REAL NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (cloud_id, path));
+CREATE TABLE IF NOT EXISTS shares (  -- how Lifeboat itself reaches a backup storage, for cloud copies
+  server_id INTEGER NOT NULL, storage TEXT NOT NULL, host TEXT NOT NULL, share TEXT NOT NULL,
+  folder TEXT NOT NULL, username TEXT NOT NULL, password TEXT NOT NULL, domain TEXT NOT NULL,
+  PRIMARY KEY (server_id, storage));
 CREATE INDEX IF NOT EXISTS items_vm ON items (server_id, vmid, kind);
 CREATE INDEX IF NOT EXISTS items_run ON items (run_id);
 """
@@ -75,3 +86,7 @@ def init():
     with db() as con:
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
+        have = {r["name"] for r in con.execute("PRAGMA table_info(jobs)")}
+        for column in ("cloud_id INTEGER REFERENCES clouds(id)", "cloud_keep INTEGER"):  # added after the first version
+            if column.split()[0] not in have:
+                con.execute(f"ALTER TABLE jobs ADD COLUMN {column}")

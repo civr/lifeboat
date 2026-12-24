@@ -4,6 +4,7 @@ import hmac
 import json
 import re
 import secrets
+import smtplib
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -14,6 +15,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
+import cloud as clouds
 import db
 import engine
 from pve import PVE, PVEError, nimbus
@@ -133,12 +135,26 @@ def load_jobs():
     return jobs
 
 
+def mail_settings():
+    settings = json.loads(db.setting("mail", "null"))
+    return settings and {k: v for k, v in settings.items() if k != "password"}
+
+
+def cloud_details(c):
+    """What the console may know; the secrets in the settings stay here."""
+    used = db.row("SELECT COUNT(*) files, COALESCE(SUM(size),0) size FROM cloud_files WHERE cloud_id=?", c["id"])
+    return {"settings": None, "where": json.loads(c["settings"]).get("where", ""), **used}
+
+
 @app.get("/api/state", dependencies=auth)
 def state(fresh: bool = False):
     jobs, data = load_jobs(), engine.overview(0 if fresh else 20)
     tests = {(t["server_id"], t["vmid"]): t for t in db.rows(
         "SELECT server_id,vmid,status,message,finished,run_id,MAX(id) FROM items "
         "WHERE kind='test' AND status NOT IN ('pending','running','cancelled') GROUP BY server_id,vmid")}
+    copies = db.rows("SELECT f.*, c.name cloud FROM cloud_files f JOIN clouds c ON c.id=f.cloud_id ORDER BY f.time DESC")
+    copied = {(f["host"], f["vmid"]) for f in copies}
+    shares = {(s["server_id"], s["storage"]): s["host"] + "/" + s["share"] for s in db.rows("SELECT * FROM shares")}
     vms, points, servers = [], [], []
     for s in data["hosts"]:
         points += s["points"]
@@ -154,15 +170,20 @@ def state(fresh: bool = False):
             p = newest.get(v["vmid"])
             offhost = any(q["vmid"] == v["vmid"] and q["storage"] in remote for q in s["points"])
             vms.append({**v, "server_id": s["id"], "server": s["name"], "last": p and p["time"], "offhost": offhost,
+                        "cloud": (clouds.slug(s["name"]), v["vmid"]) in copied,
                         "jobs": [j["name"] for j in mine], "protection": vm_status(p, mine),
                         "test": tests.get((s["id"], v["vmid"]))})
+        for x in s["storages"]:
+            x["cloud_access"] = shares.get((s["id"], x["storage"]))
         servers.append({k: v for k, v in s.items() if k not in ("points", "vms")})
     runs = db.rows("SELECT r.id,r.kind,r.title,r.job_id,r.status,r.queued,r.started,r.finished,"
                    "(SELECT COUNT(*) FROM items i WHERE i.run_id=r.id) total,"
                    "(SELECT COUNT(*) FROM items i WHERE i.run_id=r.id AND i.status NOT IN ('pending','running')) done "
                    "FROM runs r ORDER BY r.id DESC LIMIT 200")
     return {"servers": servers, "vms": vms, "points": points, "jobs": jobs, "runs": runs,
-            "webhook": db.setting("webhook"),
+            "webhook": db.setting("webhook"), "mail": mail_settings(), "copies": copies,
+            "clouds": [{**c, **cloud_details(c)} for c in db.rows("SELECT id,name,type,settings,upload_limit,synced FROM clouds ORDER BY name")],
+            "today": time.time(), "days": engine.backups_per_day(),
             "nimbus": {"url": db.setting("nimbus_url"), "problem": data["problem"]}}
 
 
@@ -256,6 +277,123 @@ def remove_storage(server_id: int, name: str):
     return {}
 
 
+class ShareIn(BaseModel):
+    server_id: int
+    storage: str = Field(max_length=100)
+    host: str = Field(pattern=r"^[\w.-]+$", max_length=200)
+    share: str = Field(pattern=r"^[^/\\\r\n]+$", max_length=200)
+    folder: str = Field(default="", max_length=400)
+    username: str = Field(max_length=200)
+    password: str = Field(max_length=200)
+    domain: str = Field(default="", max_length=200)
+
+
+@app.get("/api/shares/{server_id}/{storage}", dependencies=auth)
+def share_hint(server_id: int, storage: str):
+    """Fills in what is already known: the earlier access, or else what Proxmox uses."""
+    known = db.row("SELECT host,share,folder,username,domain FROM shares WHERE server_id=? AND storage=?", server_id, storage)
+    if known:
+        return known
+    c = PVE(engine.server(server_id)).get("storage", storage)
+    return {"host": c.get("server", ""), "share": c.get("share", ""), "folder": (c.get("subdir") or "").strip("/"),
+            "username": c.get("username", ""), "domain": c.get("domain", ""), "export": c.get("export", "")}
+
+
+@app.post("/api/shares", dependencies=auth)
+def save_share(body: ShareIn):
+    if ".." in body.folder.split("/"):
+        raise HTTPException(422, "Enter the folder without ..")
+    share = body.model_dump()
+    clouds.check_share(share)
+    db.run("INSERT OR REPLACE INTO shares (server_id,storage,host,share,folder,username,password,domain) VALUES (?,?,?,?,?,?,?,?)",
+           *(share[k] for k in ("server_id", "storage", "host", "share", "folder", "username", "password", "domain")))
+    return {}
+
+
+# ---------- clouds ----------
+
+class CloudIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    type: Literal["microsoft", "google"]
+    client_id: str = Field(pattern=r"^[\w.-]+$", max_length=200)
+    client_secret: str = Field(pattern=r"^\S+$", max_length=300)
+    tenant: str = Field(default="", pattern=r"^[\w.-]*$", max_length=100)
+    site: str = Field(default="", max_length=400)
+    address: str = Field(default="", max_length=4000)  # Google: the address the browser ended on
+    key: str = Field(default="", max_length=200)       # an earlier recovery key, to open copies that are already there
+    upload_limit: int = Field(default=0, ge=0, le=100000)
+
+
+@app.post("/api/clouds/google-url", dependencies=auth)
+def google_url(body: CloudIn):
+    return {"url": clouds.google_url(body.client_id)}
+
+
+@app.post("/api/clouds", dependencies=auth)
+def add_cloud(body: CloudIn):
+    if db.row("SELECT 1 FROM clouds WHERE name=?", body.name):
+        raise HTTPException(409, "There is already a cloud with this name")
+    if body.type == "microsoft":
+        settings = clouds.microsoft(body.tenant, body.client_id, body.client_secret, body.site.strip())
+    else:
+        settings = clouds.google(body.client_id, body.client_secret, body.address)
+    key = body.key.strip() or "-".join(secrets.token_hex(4) for _ in range(6))
+    cloud_id = db.run("INSERT INTO clouds (name,type,settings,key,upload_limit) VALUES (?,?,?,?,?)",
+                      body.name, body.type, json.dumps(settings), key, body.upload_limit)
+    try:  # writing is what will be needed at night, so try that now
+        c = engine.get_cloud(cloud_id)
+        clouds.ask(clouds.cloud_env(c), "mkdir", "dst:")
+        clouds.sync(c, engine.TZ)
+    except PVEError:
+        db.run("DELETE FROM clouds WHERE id=?", cloud_id)
+        raise
+    return {"key": key}
+
+
+class Password(BaseModel):
+    password: str = Field(max_length=200)
+
+
+@app.post("/api/clouds/{cloud_id}/key", dependencies=auth)
+def cloud_key(cloud_id: int, body: Password):
+    if not password_ok(body.password):
+        raise HTTPException(403, "That password is not correct")
+    return {"key": engine.get_cloud(cloud_id)["key"]}
+
+
+@app.post("/api/clouds/{cloud_id}/sync", dependencies=auth)
+def sync_cloud(cloud_id: int):
+    clouds.sync(engine.get_cloud(cloud_id), engine.TZ)
+    return {}
+
+
+@app.delete("/api/clouds/{cloud_id}", dependencies=auth)
+def remove_cloud(cloud_id: int):
+    if db.row("SELECT 1 FROM jobs WHERE cloud_id=?", cloud_id):
+        raise HTTPException(409, "A job still copies to this cloud")
+    if engine.locks[f"cloud{cloud_id}"].locked():
+        raise HTTPException(409, "A copy to this cloud is running")
+    db.run("DELETE FROM clouds WHERE id=?", cloud_id)
+    return {}
+
+
+class FetchIn(BaseModel):
+    cloud_id: int
+    path: str = Field(max_length=500)
+    server_id: int
+    storage: str = Field(max_length=100)
+
+
+@app.post("/api/clouds/fetch", dependencies=auth)
+def fetch_copy(body: FetchIn):
+    f = db.row("SELECT * FROM cloud_files WHERE cloud_id=? AND path=?", body.cloud_id, body.path)
+    if not f:
+        raise HTTPException(404, "This copy is no longer in the cloud")
+    engine.get_share(body.server_id, body.storage)
+    return {"run": engine.start("fetch", f"Download {f['name']}", body.server_id, engine.fetch_run, body.cloud_id, body.path,
+                                body.storage, lock=f"cloud{body.cloud_id}")}
+
+
 # ---------- jobs ----------
 
 class Keep(BaseModel):
@@ -276,6 +414,8 @@ class JobIn(BaseModel):
     mode: Literal["snapshot", "suspend", "stop"] = "snapshot"
     compress: Literal["zstd", "lzo", "gzip", "0"] = "zstd"
     test_storage: str | None = None
+    cloud_id: int | None = None
+    cloud_keep: int = Field(default=2, ge=1, le=1000)
     enabled: bool = True
 
     @field_validator("days")
@@ -291,6 +431,9 @@ def save_job(body: JobIn, job_id=None):
         raise HTTPException(409, "There is already a job with this name")
     if body.vmids == []:
         raise HTTPException(422, "Choose at least one VM")
+    if body.cloud_id:
+        engine.get_cloud(body.cloud_id)
+        engine.get_share(body.server_id, body.storage)
     keep = body.keep.model_dump()
     if not any(keep.values()):
         raise HTTPException(422, "Choose how many backups to keep")
@@ -307,10 +450,10 @@ def save_job(body: JobIn, job_id=None):
                                      "storage. Use the same retention or another storage.")
     days = json.dumps(body.days)
     values = [body.name, body.server_id, body.storage, ref, json.dumps(sorted(set(body.vmids))) if body.vmids else None,
-              days, body.time, json.dumps(keep), body.mode, body.compress, body.test_storage or None,
+              days, body.time, json.dumps(keep), body.mode, body.compress, body.test_storage or None, body.cloud_id, body.cloud_keep,
               int(body.enabled), engine.next_run(body.days, body.time)]
     cols = ["name", "server_id", "storage", "storage_ref", "vmids", "days", "time", "keep", "mode", "compress",
-            "test_storage", "enabled", "next_run"]
+            "test_storage", "cloud_id", "cloud_keep", "enabled", "next_run"]
     if job_id:
         db.run(f"UPDATE jobs SET {','.join(c + '=?' for c in cols)} WHERE id=?", *values, job_id)
     else:
@@ -354,6 +497,22 @@ def run_job(job_id: int):
     job = job_or_404(job_id)
     not_running(job_id)
     return {"run": engine.start("backup", job["name"], job["server_id"], engine.backup_job, job_id, job_id=job_id)}
+
+
+class QuickIn(BaseModel):
+    server_id: int
+    vmid: int
+    storage: str = Field(max_length=100)
+    protect: bool = False
+
+
+@app.post("/api/vms/backup", dependencies=auth)
+def quick_backup(body: QuickIn):
+    vm = next((v for v in engine.inventory(engine.server(body.server_id))["vms"] if v["vmid"] == body.vmid), None)
+    if not vm:
+        raise HTTPException(404, "This VM no longer exists")
+    return {"run": engine.start("backup", f"Quick backup {vm['name']}", body.server_id, engine.quick_backup,
+                                body.vmid, body.storage, body.protect)}
 
 
 # ---------- restore points ----------
@@ -410,6 +569,17 @@ def test_point(body: TestIn):
     return {"run": engine.start("test", f"Test {label(point)}", body.server_id, engine.test_run, point, body.storage)}
 
 
+class ProtectIn(PointIn):
+    on: bool
+
+
+@app.post("/api/points/protect", dependencies=auth)
+def protect_point(body: ProtectIn):
+    engine.protect(engine.server(body.server_id), find_point(body), body.on)
+    engine.forget_cache()
+    return {}
+
+
 @app.post("/api/points/delete", dependencies=auth)
 def delete_point(body: PointIn):
     point = find_point(body)
@@ -433,6 +603,39 @@ def change_password(body: PasswordIn):
         raise HTTPException(403, "The current password is not correct")
     db.set_setting("password", hash_password(body.new))
     sessions.clear()
+    return {}
+
+
+class MailIn(BaseModel):
+    host: str = Field(default="", pattern=r"^[\w.-]*$", max_length=200)
+    port: int = Field(default=587, ge=1, le=65535)
+    security: Literal["starttls", "ssl", "none"] = "starttls"
+    username: str = Field(default="", max_length=200)
+    password: str = Field(default="", max_length=300)
+    sender: str = Field(default="", pattern=r"^[^\r\n]*$", max_length=200)
+    to: str = Field(default="", pattern=r"^[^\r\n]*$", max_length=500)
+    when: Literal["always", "problems"] = "always"
+
+
+@app.post("/api/mail", dependencies=auth)
+def save_mail(body: MailIn):
+    """Saves only settings that work: it sends a test message first. An empty server turns mail off."""
+    if not body.host:
+        db.set_setting("mail", "null")
+        return {}
+    settings, old = body.model_dump(), json.loads(db.setting("mail", "null")) or {}
+    if not body.password and body.username:
+        # Never send the stored password to a server it was not entered for.
+        if (old.get("host"), old.get("username")) != (body.host, body.username):
+            raise HTTPException(422, "Enter the password")
+        settings["password"] = old["password"]
+    if not body.sender or not body.to:
+        raise HTTPException(422, "Enter the sender and the recipient")
+    try:
+        engine.send_mail(settings, "[Lifeboat] Test message", "Mail from Lifeboat works.")
+    except (OSError, smtplib.SMTPException, ValueError) as e:
+        raise HTTPException(400, f"The test message could not be sent: {e}")
+    db.set_setting("mail", json.dumps(settings))
     return {}
 
 
