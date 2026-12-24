@@ -1,0 +1,14 @@
+services:
+  lifeboat:
+    build: .
+    container_name: lifeboat
+    restart: unless-stopped
+    ports:
+      - "8090:8080"
+    environment:
+      TZ: Europe/Amsterdam
+    volumes:
+      - lifeboat-data:/data
+
+volumes:
+  lifeboat-data:
