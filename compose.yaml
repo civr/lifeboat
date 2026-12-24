@@ -1,6 +1,7 @@
 services:
   lifeboat:
     build: .
+    pull_policy: build  # there is no published image: "up" always builds the code in this folder
     container_name: lifeboat
     restart: unless-stopped
     ports:
