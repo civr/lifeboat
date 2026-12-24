@@ -1,0 +1,20 @@
+# Troubleshooting
+
+Start with **History**: choose the run and read its log. The log of Lifeboat itself: `docker compose logs lifeboat`.
+
+| Message or problem | What to do |
+| --- | --- |
+| Nimbus does not accept this token | Make a new token in Nimbus with access **Backups only** and enter it under **Hosts** |
+| There is no Nimbus with backup support at this address | Update Nimbus, or check the address |
+| Nimbus sends this address on to another one | Enter the final address, usually with `https://` |
+| No hosts appear | Only active Proxmox hosts in Nimbus are shown, no KVM or cloud hosts |
+| Storage is **Not available** | Check in Proxmox whether the NAS is on and the share is reachable. A USB disk must be mounted at exactly the folder you entered |
+| No answer from the guest agent | Install `qemu-guest-agent` in the VM, enable **QEMU Guest Agent** under Options in Proxmox, and restart the VM |
+| Not enough free space or memory for a test | Choose a storage with more room for the test. The full size of the disks counts, not the used part |
+| Temporary VM was not removed | Look in Proxmox for `restore-test-…` and remove it by hand |
+| Interrupted by a restart | Lifeboat stopped during the run. The backup itself may have finished; look under Restore points |
+| Cannot open the share | Check the login and the share name. The account needs read access, and write access to bring copies back |
+| There is no folder 'dump' there | Enter the folder that holds `dump`. Proxmox makes `dump` with the first backup |
+| Cloud copies suddenly fail | Microsoft: the client secret may have expired. Google: the app may still be in testing mode |
+| Old copy could not be removed | Your tenant may not allow permanent deletion. Remove it by hand and choose **Check contents** |
+| Mail could not be sent | Save the settings again under **Settings**; that sends a test message and shows the error |

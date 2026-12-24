@@ -1,0 +1,57 @@
+# Using Lifeboat
+
+## Overview
+
+The first page answers one question: could I get everything back? **Needs attention** lists what stands in the way, and the bell in the bar shows the same list on every page.
+
+| Status of a VM | Means |
+| --- | --- |
+| Protected | It has a backup that is recent for the schedule of its job |
+| Backup is old | The last backup is older than the schedule allows |
+| No active job | There is a backup, but no job makes new ones |
+| No backup | There is nothing to restore |
+
+"Only on the host itself" means that the backup is lost together with the host. Use a NAS.
+
+## Jobs
+
+- **What to back up:** every VM on a host, including ones you add later, or only those you choose. To skip one disk, such as a media disk, turn off **Backup** on that disk in Proxmox.
+- **Mode:** *Snapshot* keeps the VM running and is right for almost everything. *Stop* shuts the VM down during the backup.
+- **A VM that fails** is tried once more after 10 minutes. The others continue.
+- **One run at a time per host.** A schedule that was missed while Lifeboat was off runs as soon as it is back.
+
+## Retention
+
+After each backup Proxmox removes what is no longer needed, per VM and per storage. With 7 daily and 4 weekly you keep the newest backup of each of the last 7 days that have one, and then of 4 earlier weeks.
+
+- It also counts and removes backups that were made outside Lifeboat.
+- **Protect** (under Restore points) keeps a backup out of every clean-up until you remove the protection.
+- Lifeboat refuses two jobs with different retention for the same VM on the same storage, because they would remove each other's backups.
+- Every backup is a full one, so estimate the space: size of one backup × number you keep.
+
+## Quick backup
+
+**Virtual machines**, choose one, **Quick backup**. Useful before an update. It removes nothing, but a later job on the same storage can clean it up. Tick **Protect** to prevent that.
+
+## Restore
+
+![Restoring a backup](images/restore.png)
+
+A restore always makes a new VM. If the original still exists, the copy gets another ID, new MAC addresses and disconnected network cards, so that both can run side by side. If the original is gone, you can use its old ID and it comes back as it was.
+
+To replace a broken VM: restore it, check the copy, turn the original off, and connect the network of the copy.
+
+## Restore test
+
+Lifeboat restores the backup to a temporary VM without network, boots it, waits for the guest agent and removes it again. In a job, one VM is tested per run and the VMs take turns.
+
+- Install and enable the **QEMU guest agent**. Without it Lifeboat only sees that the VM powered on and gives a warning.
+- The test needs free space for the full size of the disks, and free memory. If there is too little, it does not start.
+- It proves that the system boots, not that every application inside works.
+
+## Reports
+
+Under **Settings**:
+
+- **Mail report** after every run or only with problems. Saving sends a test message.
+- **Webhook** for problems only. It sends JSON with `title`, `status` and `message`; a Home Assistant webhook works.

@@ -9,6 +9,11 @@ const esc = v => v instanceof Safe ? v.s : Array.isArray(v) ? v.map(esc).join(""
 const html = (parts, ...values) => new Safe(parts.reduce((out, p, i) => out + esc(values[i - 1]) + p));
 const put = (el, content) => { el.innerHTML = esc(content); };
 
+// Light or dark: a choice per browser, else what the system uses.
+const dark = () => document.documentElement.classList.contains("dark");
+const applyTheme = t => document.documentElement.classList.toggle("dark", t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
+try { applyTheme(localStorage.getItem("lifeboat.theme")); } catch { applyTheme(); }
+
 let S = null, view = "overview", bell = false, picked = {}, filter = "", timer = null, runInfo = null;
 
 async function api(path, body, method) {
@@ -54,6 +59,7 @@ const ICONS = {
   storage: "M2 4c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2zM2 4v8c0 1.1 2.7 2 6 2s6-.9 6-2V4M2 8c0 1.1 2.7 2 6 2s6-.9 6-2", servers: "M2 2.5h12v4.5H2zM2 9h12v4.5H2zM4.5 4.8h.1M4.5 11.3h.1",
   clouds: "M4.5 12.5a3 3 0 0 1-.3-6 4 4 0 0 1 7.7 0 3 3 0 0 1-.4 6z",
   history: "M3 2h7l3 3v9H3zM5.5 8h5M5.5 11h5", settings: "M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6M10 2.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6 9.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
+  sun: "M8 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9", moon: "M13 9.6A5.5 5.5 0 0 1 6.4 3a5.5 5.5 0 1 0 6.6 6.6z",
   bell: "M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3zM6.8 14h2.4", out: "M6 2H3v12h3M7 8h7M11 5l3 3-3 3", lxc: "M8 1.8 14 5v6l-6 3.2L2 11V5zM2 5l6 3.2L14 5M8 8.2v6",
   ok: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM5.3 8.2l1.9 1.9 3.5-3.8", warning: "M8 2.2 14.5 13.5h-13zM8 6.5v3M8 11.5h.1", failed: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2",
 };
@@ -82,15 +88,15 @@ function issues() {
 }
 const issueRow = i => html`<button class="issue" data-view="${i.to}" data-pick="${i.key ?? ""}">${icon(i.level, i.level)}<span><b>${i.text}</b><small>${i.sub}</small></span></button>`;
 const card = (title, body, cls = "", aside = "") => html`<section class="card ${cls}"><h2>${title}${aside}</h2><div class="in">${body}</div></section>`;
-const meter = (label, part, total, color) => { const p = total ? Math.round(part / total * 100) : 0;
-  return html`<div class="meter"><div><span>${label}</span><b>${part} of ${total}</b></div><div class="bar"><i style="width:${p}%;background:${color}"></i></div></div>`; };
+const meter = (label, part, total) => { const p = total ? Math.round(part / total * 100) : 0;
+  return html`<div class="meter"><div><span>${label}</span><b>${part} of ${total}</b></div><div class="bar"><i style="width:${p}%"></i></div></div>`; };
 
 function donut(parts, total, label) {
   const r = 52, around = 2 * Math.PI * r, live = parts.filter(p => p.n);
   let at = 0;
   return html`<svg class="donut" viewBox="0 0 140 140" role="img" aria-label="${parts.map(p => `${p.name}: ${p.n}`).join(", ")}">
-    <circle cx="70" cy="70" r="${r}" stroke="#e8ecef"/>${live.map(p => { const len = p.n / total * around, gap = live.length > 1 ? 2 : 0;
-      const arc = html`<circle cx="70" cy="70" r="${r}" stroke="${p.color}" stroke-dasharray="${Math.max(1, len - gap)} ${around}" stroke-dashoffset="${-at}" transform="rotate(-90 70 70)"><title>${p.name}: ${p.n}</title></circle>`; at += len; return arc; })}
+    <circle cx="70" cy="70" r="${r}" style="stroke:var(--track)"/>${live.map(p => { const len = p.n / total * around, gap = live.length > 1 ? 2 : 0;
+      const arc = html`<circle cx="70" cy="70" r="${r}" style="stroke:${p.color}" stroke-dasharray="${Math.max(1, len - gap)} ${around}" stroke-dashoffset="${-at}" transform="rotate(-90 70 70)"><title>${p.name}: ${p.n}</title></circle>`; at += len; return arc; })}
     <text x="70" y="70" class="big">${total}</text><text x="70" y="87">${label}</text></svg>`;
 }
 
@@ -113,14 +119,14 @@ function setup() {
 
 function overview() {
   const n = f => S.vms.filter(f).length, total = S.vms.length, ok = n(v => v.protection === "ok"), today = S.runs.filter(r => r.kind === "backup" && r.finished > Date.now() / 1000 - 86400);
-  const states = [["ok", "#157f43"], ["stale", "#e0a000"], ["nojob", "#7c8b95"], ["none", "#c62f35"]].map(([k, color]) => ({ name: PROTECTION[k][0], color, n: n(v => v.protection === k) }));
+  const states = [["ok", "var(--c-ok)"], ["stale", "var(--c-warn)"], ["nojob", "var(--c-idle)"], ["none", "var(--c-bad)"]].map(([k, color]) => ({ name: PROTECTION[k][0], color, n: n(v => v.protection === k) }));
   const todo = issues(), stores = VIEWS.storage.list(), busy = S.runs.filter(active);
   const next = S.jobs.filter(j => j.enabled).sort((a, b) => a.next_run - b.next_run);
   const quiet = text => html`<p class="quiet">${text}</p>`;
   return html`<div class="cards">${setup()}
     ${card("Protection", html`<div class="hero">${total ? Math.round(ok / total * 100) : 0}%<small>of your VMs have a recent backup</small></div>
-      <div class="bar thick"><i style="width:${total ? ok / total * 100 : 0}%;background:#157f43"></i></div>
-      ${meter("In an active job", n(v => v.jobs.length), total, "#2f86d6")}${meter("Stored away from the host", n(v => v.offhost), total, "#17a2b0")}${S.clouds.length ? meter("Copy in the cloud", n(v => v.cloud), total, "#5b6fd6") : ""}${meter("Restore test passed", n(v => v.test?.status === "ok"), total, "#8a5cd6")}`)}
+      <div class="bar thick"><i style="width:${total ? ok / total * 100 : 0}%"></i></div>
+      ${meter("In an active job", n(v => v.jobs.length), total)}${meter("Stored away from the host", n(v => v.offhost), total)}${S.clouds.length ? meter("Copy in the cloud", n(v => v.cloud), total) : ""}${meter("Restore test passed", n(v => v.test?.status === "ok"), total)}`)}
     ${card("Virtual machines", html`<div class="split">${donut(states, total, "VMs")}<ul class="legend">${states.map(s => html`<li><button data-view="vms" data-filter="${s.name}"><i style="background:${s.color}"></i><span>${s.name}</span><b>${s.n}</b></button></li>`)}</ul></div>`)}
     ${card("Backup jobs", html`<div class="tiles">${["ok", "warning", "failed"].map(k => html`<div>${icon(k, k)}<span>${STATUS[k][0]}</span><b>${today.filter(r => r.status === k).length}</b></div>`)}</div>
       <h3>VM backups per day</h3>${columns(S.days)}`, "", html`<small>Last 24 hours</small>`)}
@@ -222,6 +228,7 @@ function render() {
   const counts = { jobs: S.jobs.length, vms: S.vms.length, points: S.points.length, history: running ? `${running} running` : "" };
   put($(".side nav"), NAV.map(([group, keys]) => html`<h2>${group}</h2>${keys.map(k => html`<button data-view="${k}" ${k === view ? new Safe('aria-current="page"') : ""}>${icon(k)}${VIEWS[k].title}<span class="count">${counts[k]}</span></button>`)}`));
   put($(".tools"), html`<button data-act="bell" aria-expanded="${bell}" aria-label="Needs attention: ${todo.length}" title="Needs attention">${icon("bell")}${todo.length ? html`<span class="badge">${todo.length}</span>` : ""}</button>
+    <button data-act="theme" aria-label="${dark() ? "Light" : "Dark"} mode" title="${dark() ? "Light" : "Dark"} mode">${icon(dark() ? "sun" : "moon")}</button>
     <button data-view="settings" aria-label="Settings" title="Settings">${icon("settings")}</button><button data-act="logout" aria-label="Sign out" title="Sign out">${icon("out")}</button>
     ${bell ? html`<div class="pop">${todo.length ? todo.slice(0, 30).map(issueRow) : html`<p class="quiet">Everything looks good.</p>`}</div>` : ""}`);
 
@@ -285,6 +292,7 @@ const settingsPage = () => html`<div class="settings">
 // ---------- dialogs ----------
 function dialog(title, fields, button, submit, danger) {
   const d = $("#dialog");
+  d.className = "";
   put(d, html`<form><header>${title}</header><div class="fields">${fields}<div class="error" role="alert"></div></div>
     <footer><button type="button" class="btn" data-act="close">Cancel</button><button class="btn ${danger ? "danger" : "primary"}">${button}</button></footer></form>`);
   $("form", d).onsubmit = async e => {
@@ -341,7 +349,7 @@ function jobDialog(old, preset) {
     <div id="job-storage"></div>
     <fieldset><legend>Schedule</legend><div class="checks">${DAYS.map((d, i) => check(d, "days", j.days.includes(i), i))}</div>
       <input type="time" name="time" value="${j.time}" required aria-label="Time" style="width:130px;margin-top:6px"></fieldset>
-    <fieldset><legend>How many backups to keep per VM</legend><div class="row">${[["last", "Latest"], ["daily", "Daily"], ["weekly", "Weekly"], ["monthly", "Monthly"]].map(([k, t]) => field(t, k, j.keep[k], "", 'type="number" min="0" max="1000" required'))}</div>
+    <fieldset><legend>How many backups to keep per VM</legend><div class="row even">${[["last", "Latest"], ["daily", "Daily"], ["weekly", "Weekly"], ["monthly", "Monthly"]].map(([k, t]) => field(t, k, j.keep[k], "", 'type="number" min="0" max="1000" required'))}</div>
       <small class="hint">After each backup, Proxmox deletes older ones of that VM on this storage. That includes backups made outside Lifeboat, unless they are protected.</small></fieldset>
     <div class="row">${select("Mode", "mode", [["snapshot", "Snapshot: VM keeps running"], ["suspend", "Suspend: short pause"], ["stop", "Stop: shut down during backup"]], j.mode)}
     ${select("Compression", "compress", [["zstd", "Zstandard (recommended)"], ["lzo", "LZO"], ["gzip", "Gzip"], ["0", "None"]], j.compress)}</div>
@@ -352,6 +360,7 @@ function jobDialog(old, preset) {
       mode: f.get("mode"), compress: f.get("compress"), test_storage: f.get("test_storage") || null, cloud_id: +f.get("cloud_id") || null, cloud_keep: +f.get("cloud_keep") || 2, enabled: !!f.get("enabled") }, old ? "PUT" : "POST");
     view = "jobs"; toast(old ? "Job saved" : "Job created");
   });
+  $("#dialog").className = "wide";
   const box = $("#dialog"), draw = () => {
     const sid = +$("[name=server_id]", box).value, srv = S.servers.find(s => s.id === sid);
     put($("#vm-list"), S.vms.filter(v => v.server_id === sid).map(v => check(`${v.name} (${v.vmid})`, "vmids", j.server_id === sid && j.vmids?.includes(v.vmid), v.vmid)));
@@ -434,6 +443,7 @@ const showRun = id => { view = "history"; filter = ""; picked.history = String(i
 const ACTIONS = {
   refresh: () => refresh(true), close: () => $("#dialog").close(),
   logout: async () => { await api("logout", {}); showLogin(); },
+  theme: () => { const next = dark() ? "light" : "dark"; try { localStorage.setItem("lifeboat.theme", next); } catch { /* only for this visit then */ } applyTheme(next); render(); },
   quick: quickDialog, share: shareDialog, "add-cloud": cloudDialog, fetch: fetchDialog,
   protect: async p => { await api("points/protect", { server_id: p.server_id, volid: p.volid, on: !p.protected }); toast(p.protected ? "Protection removed" : "Protected against clean-up and deletion"); await refresh(true); },
   "sync-cloud": async c => { toast("Checking"); await api(`clouds/${c.id}/sync`, {}); toast("Contents checked"); await refresh(); },
