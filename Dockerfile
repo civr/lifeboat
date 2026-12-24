@@ -1,4 +1,4 @@
-FROM rclone/rclone:1.76.1 AS rclone
+FROM rclone/rclone:1.76 AS rclone
 
 FROM python:3.13-slim
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
