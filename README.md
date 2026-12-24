@@ -10,7 +10,8 @@ Backup console for Proxmox VE, in one small Docker container. It works through *
 - **Encrypted copies** in SharePoint, OneDrive for work or Google Drive
 - **Quick backup** of one VM, and restore points that no clean-up may touch
 - **Reports** by mail, and a webhook for Home Assistant
-- Light and dark, in the look of Bastion, Nimbus and Keystone
+- **Sign in with Keystone** or another OpenID Connect provider
+- Light and dark, in exactly the look of Nimbus and Bastion
 
 Not in Lifeboat: incremental backups and restoring single files. See [How it works](docs/how-it-works.md).
 
@@ -30,6 +31,7 @@ Open `http://<docker-host>:8090` and connect Nimbus. The steps are in [Installat
 | --- | --- |
 | [Installation](docs/installation.md) | set it up, make the first backup, update |
 | [Using Lifeboat](docs/usage.md) | work with jobs, retention, restores, tests and reports |
+| [Signing in](docs/sign-in.md) | sign in with Keystone or another provider |
 | [Copies in the cloud](docs/cloud.md) | connect SharePoint, OneDrive or Google Drive |
 | [Disaster recovery](docs/disaster-recovery.md) | get everything back when Nimbus or Lifeboat is gone. **Read and practise this first.** |
 | [How it works](docs/how-it-works.md) | know the design, the security and the limits |

@@ -14,7 +14,7 @@ const dark = () => document.documentElement.classList.contains("dark");
 const applyTheme = t => document.documentElement.classList.toggle("dark", t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
 try { applyTheme(localStorage.getItem("lifeboat.theme")); } catch { applyTheme(); }
 
-let S = null, view = "overview", bell = false, picked = {}, filter = "", timer = null, runInfo = null;
+let S = null, view = "overview", open = "", picked = {}, filter = "", timer = null, runInfo = null;
 
 async function api(path, body, method) {
   const res = await fetch("/api/" + path, {
@@ -52,19 +52,9 @@ const slug = n => n.replace(/[^A-Za-z0-9._]+/g, "-").replace(/^[-.]+|[-.]+$/g, "
 const isHost = (copy, server) => copy.host === slug(server);
 const pointKey = p => p.server_id + "|" + p.volid;
 
-// ---------- icons, drawn on a 16 px grid ----------
-const ICONS = {
-  overview: "M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z", jobs: "M2 4h7M2 8h5M2 12h4M14 9a3.5 3.5 0 1 1-1-2.5M14 4.5v2.3h-2.3",
-  points: "M8 4.5V8l2.5 1.5M2.6 6.5a5.8 5.8 0 1 1-.3 3M2 3.5v3h3", vms: "M2 3h12v8H2zM5.5 14h5M8 11v3",
-  storage: "M2 4c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2zM2 4v8c0 1.1 2.7 2 6 2s6-.9 6-2V4M2 8c0 1.1 2.7 2 6 2s6-.9 6-2", servers: "M2 2.5h12v4.5H2zM2 9h12v4.5H2zM4.5 4.8h.1M4.5 11.3h.1",
-  clouds: "M4.5 12.5a3 3 0 0 1-.3-6 4 4 0 0 1 7.7 0 3 3 0 0 1-.4 6z",
-  history: "M3 2h7l3 3v9H3zM5.5 8h5M5.5 11h5", settings: "M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6M10 2.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6 9.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
-  sun: "M8 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9", moon: "M13 9.6A5.5 5.5 0 0 1 6.4 3a5.5 5.5 0 1 0 6.6 6.6z",
-  bell: "M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3zM6.8 14h2.4", out: "M6 2H3v12h3M7 8h7M11 5l3 3-3 3", lxc: "M8 1.8 14 5v6l-6 3.2L2 11V5zM2 5l6 3.2L14 5M8 8.2v6",
-  ok: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM5.3 8.2l1.9 1.9 3.5-3.8", warning: "M8 2.2 14.5 13.5h-13zM8 6.5v3M8 11.5h.1", failed: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2",
-};
-const icon = (name, cls = "") => html`<svg class="i ${cls}" viewBox="0 0 16 16" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
-const NAV = [["Home", ["overview", "jobs", "points"]], ["Infrastructure", ["vms", "storage", "clouds", "servers"]], ["Activity", ["history"]]];
+// ---------- icons ----------
+const icon = (name, cls = "", px = 16) => html`<svg class="i ${cls}" viewBox="0 0 36 36" width="${px}" height="${px}" aria-hidden="true">${new Safe(SHAPES[name])}</svg>`;
+const NAV = [["Manage", ["overview", "jobs", "points"]], ["Infrastructure", ["vms", "storage", "clouds", "servers"]], ["Operate", ["history"]], ["", ["settings"]]];
 
 // ---------- overview ----------
 function issues() {
@@ -87,6 +77,7 @@ function issues() {
   return out.sort((a, b) => (a.level === "failed" ? 0 : 1) - (b.level === "failed" ? 0 : 1));
 }
 const issueRow = i => html`<button class="issue" data-view="${i.to}" data-pick="${i.key ?? ""}">${icon(i.level, i.level)}<span><b>${i.text}</b><small>${i.sub}</small></span></button>`;
+const metric = (name, label, value, sub, to) => html`<button class="metric" data-view="${to}"><span class="box">${icon(name, "", 18)}</span><span><small>${label}</small><b>${value}</b> <em>${sub}</em></span></button>`;
 const card = (title, body, cls = "", aside = "") => html`<section class="card ${cls}"><h2>${title}${aside}</h2><div class="in">${body}</div></section>`;
 const meter = (label, part, total) => { const p = total ? Math.round(part / total * 100) : 0;
   return html`<div class="meter"><div><span>${label}</span><b>${part} of ${total}</b></div><div class="bar"><i style="width:${p}%"></i></div></div>`; };
@@ -113,8 +104,8 @@ function setup() {
     ["Create a job", "Choose the VMs, the time and how long to keep backups", S.jobs.length, "new-job"],
     ["Run it and test a restore", "Only a tested backup is a backup", S.vms.some(v => v.test), S.points.length ? "go-points" : "go-jobs"]];
   const next = steps.findIndex(s => !s[2]);
-  return next < 0 ? "" : card("Getting started", html`<ol class="steps">${steps.map(([t, sub, done, act], i) => html`<li class="${done ? "done" : i === next ? "next" : ""}">
-    <span class="nr">${done ? "✓" : i + 1}</span><span><b>${t}</b><small>${sub}</small></span>${i === next ? html`<button class="btn primary" data-act="${act}">${t}</button>` : ""}</li>`)}</ol>`, "wide");
+  return next < 0 ? "" : card("Set up Lifeboat", html`<ol class="steps">${steps.map(([t, sub, done, act], i) => html`<li class="${done ? "done" : i === next ? "next" : ""}">
+    <span class="nr">${done ? icon("check", "", 12) : i + 1}</span><span><b>${t}</b><small>${sub}</small></span>${i === next ? html`<button class="btn sm primary" data-act="${act}">${t}</button>` : ""}</li>`)}</ol>`, "wide", html`<small>${steps.filter(x => x[2]).length} of ${steps.length} done</small>`);
 }
 
 function overview() {
@@ -123,14 +114,15 @@ function overview() {
   const todo = issues(), stores = VIEWS.storage.list(), busy = S.runs.filter(active);
   const next = S.jobs.filter(j => j.enabled).sort((a, b) => a.next_run - b.next_run);
   const quiet = text => html`<p class="quiet">${text}</p>`;
-  return html`<div class="cards">${setup()}
-    ${card("Protection", html`<div class="hero">${total ? Math.round(ok / total * 100) : 0}%<small>of your VMs have a recent backup</small></div>
-      <div class="bar thick"><i style="width:${total ? ok / total * 100 : 0}%"></i></div>
-      ${meter("In an active job", n(v => v.jobs.length), total)}${meter("Stored away from the host", n(v => v.offhost), total)}${S.clouds.length ? meter("Copy in the cloud", n(v => v.cloud), total) : ""}${meter("Restore test passed", n(v => v.test?.status === "ok"), total)}`)}
-    ${card("Virtual machines", html`<div class="split">${donut(states, total, "VMs")}<ul class="legend">${states.map(s => html`<li><button data-view="vms" data-filter="${s.name}"><i style="background:${s.color}"></i><span>${s.name}</span><b>${s.n}</b></button></li>`)}</ul></div>`)}
+  const kept = [...S.points, ...S.copies].reduce((sum, p) => sum + p.size, 0);
+  return html`<div class="metrics">${metric("shield", "Protected VMs", ok, `of ${total}`, "vms")}${metric("points", "Restore points", S.points.length, size(kept), "points")}
+      ${metric("clouds", "Copies in the cloud", S.copies.length, `${n(v => v.cloud)} VMs`, "clouds")}${metric("warning", "Needs attention", todo.length, "", "overview")}</div>
+    <div class="cards">${setup()}
+    ${card("Virtual machines", html`<div class="split">${donut(states, total, "VMs")}<ul class="legend">${states.map(s => html`<li><button data-view="vms" data-filter="${s.name}"><i style="background:${s.color}"></i><span>${s.name}</span><b>${s.n}</b></button></li>`)}</ul></div>`, "", html`<a data-view="vms" href="#">View all</a>`)}
     ${card("Backup jobs", html`<div class="tiles">${["ok", "warning", "failed"].map(k => html`<div>${icon(k, k)}<span>${STATUS[k][0]}</span><b>${today.filter(r => r.status === k).length}</b></div>`)}</div>
       <h3>VM backups per day</h3>${columns(S.days)}`, "", html`<small>Last 24 hours</small>`)}
-    ${card("Needs attention", todo.length ? html`<div class="scroll">${todo.slice(0, 30).map(issueRow)}</div>` : html`<div class="allgood">${icon("ok", "ok")}<p>${total ? "Everything looks good." : "Nothing to report yet."}</p></div>`, "", html`<small>${todo.length || ""}</small>`)}
+    ${card("Needs attention", todo.length ? html`<div class="scroll">${todo.slice(0, 30).map(issueRow)}</div>` : html`<div class="allgood">${icon("ok", "ok")}<p>${total ? "Everything looks good." : "Nothing to report yet."}</p></div>`, "", todo.length ? html`<small>${todo.length}</small>` : "")}
+    ${card("Protection", html`${meter("Recent backup", ok, total)}${meter("In an active job", n(v => v.jobs.length), total)}${meter("Stored away from the host", n(v => v.offhost), total)}${S.clouds.length ? meter("Copy in the cloud", n(v => v.cloud), total) : ""}${meter("Restore test passed", n(v => v.test?.status === "ok"), total)}`)}
     ${card(busy.length ? "Running now" : "Next jobs", busy.length ? busy.map(r => html`<button class="line" data-view="history" data-pick="${r.id}"><span><b>${r.title}</b><small>${r.status === "queued" ? "Waiting for another run" : `${r.done} of ${r.total} done, ${took(r)}`}</small></span><span class="bar"><i class="move" style="width:${r.total ? Math.max(5, r.done / r.total * 100) : 5}%"></i></span></button>`)
       : next.length ? html`<div class="scroll">${next.map(j => html`<button class="line" data-view="jobs" data-pick="${j.id}"><span><b>${j.name}</b><small>${j.vmids ? `${j.vmids.length} VMs` : "All VMs"} on ${serverName(j.server_id)}</small></span><span class="at">${when(j.next_run)}</span></button>`)}</div>` : quiet("No scheduled jobs yet."))}
     ${card("Backup storage", stores.length ? html`<div class="scroll">${stores.map(s => html`<button class="store" data-view="storage" data-pick="${s.server_id}|${s.storage}"><span>${icon("storage")}<b>${s.storage}</b><small>${s.server}</small><em>${s.total ? `${size(s.used)} of ${size(s.total)}` : "Not available"}</em></span><span class="bar thick"><i class="${s.used / s.total > .9 ? "full" : ""}" style="width:${s.total ? s.used / s.total * 100 : 0}%"></i></span></button>`)}</div>` : quiet("No backup storage connected yet."))}</div>`;
@@ -138,20 +130,20 @@ function overview() {
 
 // ---------- views: columns, rows and the actions in the ribbon ----------
 const VIEWS = {
-  overview: { title: "Overview", list: () => [], page: overview, actions: () => [["new-job", "New job", true, "primary"]] },
+  overview: { title: "Backups", nav: "Overview", sub: () => `${S.servers.length} host${S.servers.length === 1 ? "" : "s"} · ${S.jobs.length} job${S.jobs.length === 1 ? "" : "s"}`, list: () => [], page: overview, actions: () => [["new-job", "New job", true, "primary"]] },
   vms: {
-    title: "Virtual machines", key: v => v.server_id + "|" + v.vmid, list: () => S.vms, search: v => `${v.name} ${v.vmid} ${v.server} ${PROTECTION[v.protection][0]}`,
+    title: "Virtual machines", sub: () => "Everything on your Proxmox hosts", key: v => v.server_id + "|" + v.vmid, list: () => S.vms, search: v => `${v.name} ${v.vmid} ${v.server} ${PROTECTION[v.protection][0]}`,
     head: ["Name", "ID", "Host", "Status", "Last backup", "Cloud copy", "Last restore test", "Jobs"],
     cells: v => [html`<div class="named">${icon(v.type === "lxc" ? "lxc" : "vms")}<span>${v.name}<div class="sub">${v.type === "lxc" ? "Container" : "VM"}, ${v.status}</div></span></div>`, v.vmid, v.server,
       html`${tag(PROTECTION, v.protection)}${v.last && !v.offhost ? html`<div class="sub">Only on the host itself</div>` : ""}`,
       when(v.last), v.cloud ? when(S.copies.find(c => c.vmid === v.vmid && isHost(c, v.server))?.time) : "–", v.test ? html`${tag(STATUS, v.test.status)}<div class="sub">${when(v.test.finished)}</div>` : "Never", v.jobs.join(", ") || "–"],
     empty: () => S.servers.length ? "There are no VMs on these hosts." : VIEWS.servers.empty(),
     detail: v => { const pts = S.points.filter(p => p.server_id === v.server_id && p.vmid === v.vmid);
-      return [v.name, html`${v.test ? html`<p style="padding:0 16px" class="sub">Last restore test: ${v.test.message}</p>` : ""}${pts.length ? html`<table><tr><th>Restore point<th>Storage<th class="num">Size</tr>
+      return [v.name, html`${v.test ? html`<p class="lead">Last restore test: ${v.test.message}</p>` : ""}${pts.length ? html`<table><tr><th>Restore point<th>Storage<th class="num">Size</tr>
         ${pts.map(p => html`<tr><td class="time">${when(p.time)}<td>${p.storage}<td class="num">${size(p.size)}</tr>`)}</table>` : html`<div class="empty">No restore points yet.</div>`}`]; },
     actions: v => [["quick", "Quick backup", v, "primary"], ["new-job", "New job", true], ["to-points", "Show restore points", v]] },
   jobs: {
-    title: "Jobs", key: j => j.id, list: () => S.jobs,
+    title: "Jobs", sub: () => "Backups on a schedule", key: j => j.id, list: () => S.jobs,
     head: ["Name", "Host", "VMs", "Schedule", "Storage", "Keeps", "Last result", "Next run"],
     cells: j => [html`<div class="named">${icon("jobs")}<span>${j.name}</span></div>`, serverName(j.server_id), j.vmids ? j.vmids.length : "All", html`${daysText(j.days)}<div class="sub">${j.time}</div>`,
       html`${j.storage}${j.test_storage ? html`<div class="sub">With restore test</div>` : ""}${j.cloud_id ? html`<div class="sub">Copy to ${S.clouds.find(c => c.id === j.cloud_id)?.name}, keeps ${j.cloud_keep}</div>` : ""}`, keepText(j.keep),
@@ -162,20 +154,19 @@ const VIEWS = {
     actions: j => [["new-job", "New job", true, "primary"], ["run-job", "Run now", j && !active(j.last)], ["stop-run", "Stop", j && active(j.last)],
       ["edit-job", "Edit", j && !active(j.last)], ["toggle-job", j && !j.enabled ? "Enable" : "Disable", j && !active(j.last)], ["del-job", "Delete", j && !active(j.last), "danger"]] },
   points: {
-    title: "Restore points", key: pointKey, list: () => [...S.points, ...S.copies.map(c => ({ ...c, copy: true, volid: `${c.cloud_id}:${c.path}`, server_id: "cloud", server: c.host, storage: c.cloud }))].sort((a, b) => b.time - a.time), search: p => `${p.name} ${p.vmid} ${p.storage} ${p.server}`,
+    title: "Restore points", sub: () => "Backups you can restore", key: pointKey, list: () => [...S.points, ...S.copies.map(c => ({ ...c, copy: true, volid: `${c.cloud_id}:${c.path}`, server_id: "cloud", server: c.host, storage: c.cloud }))].sort((a, b) => b.time - a.time), search: p => `${p.name} ${p.vmid} ${p.storage} ${p.server}`,
     head: ["VM", "ID", "Made on", "Size", "Storage", "Host", ""], num: [3],
     cells: p => [html`<div class="named">${icon(p.type === "lxc" ? "lxc" : "vms")}<span>${p.name || "Unknown"}</span></div>`, p.vmid, when(p.time), size(p.size), p.copy ? html`<div class="named">${icon("clouds")}<span>${p.storage}</span></div>` : p.storage, p.server, p.copy ? html`<span class="tag">Encrypted</span>` : p.protected ? html`<span class="tag">Protected</span>` : ""],
     empty: () => "No backups found on the connected storage.",
     actions: p => p?.copy ? [["fetch", "Download to storage", true, "primary"]] : [["restore", "Restore", p, "primary"], ["test", "Test restore", p], ["protect", p?.protected ? "Remove protection" : "Protect", p], ["del-point", "Delete", p && !p.protected, "danger"]] },
   clouds: {
-    title: "Cloud", key: c => c.id, list: () => S.clouds, num: [3, 4],
+    title: "Cloud", sub: () => "Encrypted copies outside your network", key: c => c.id, list: () => S.clouds, num: [3, 4],
     head: ["Name", "Type", "Location", "Copies", "Size", "Upload limit", "Checked"],
-    top: () => html`<p class="intro">Copies are encrypted before they leave your network. Choose the cloud in a job to send copies there.</p>`,
     cells: c => [html`<div class="named">${icon("clouds")}<span>${c.name}</span></div>`, c.type === "google" ? "Google Drive" : "Microsoft 365", c.where, c.files, size(c.size), c.upload_limit ? `${c.upload_limit} Mbit/s` : "None", when(c.synced)],
     empty: () => "No cloud connected. Keep an encrypted second copy in SharePoint, OneDrive or Google Drive, in case your home and NAS are lost.",
     actions: c => [["add-cloud", "Connect cloud", true, "primary"], ["sync-cloud", "Check contents", c], ["cloud-key", "Recovery key", c], ["del-cloud", "Disconnect", c, "danger"]] },
   storage: {
-    title: "Storage", key: s => s.server_id + "|" + s.storage,
+    title: "Storage", sub: () => "Where Proxmox writes the backups", key: s => s.server_id + "|" + s.storage,
     list: () => S.servers.flatMap(v => v.storages.filter(s => s.content.includes("backup")).map(s => ({ ...s, server_id: v.id, server: v.name }))),
     head: ["Name", "Type", "Host", "Used", "Free", "Cloud access", ""], num: [4],
     cells: s => [html`<div class="named">${icon("storage")}<span>${s.storage}</span></div>`, s.type.toUpperCase(), s.server,
@@ -185,15 +176,14 @@ const VIEWS = {
     empty: () => S.servers.length ? "No backup storage yet. Connect a NAS share or a USB disk." : VIEWS.servers.empty(),
     actions: s => [["add-storage", "Connect storage", S.servers.length, "primary"], ["share", "Cloud access", s], ["del-storage", "Disconnect", s, "danger"]] },
   servers: {
-    title: "Hosts", key: s => s.id, list: () => S.servers,
+    title: "Hosts", sub: () => S.nimbus.url && `From Nimbus at ${S.nimbus.url}. Add or remove them there.`, key: s => s.id, list: () => S.servers,
     head: ["Name", "Nodes", "VMs", "Connection"],
-    top: () => html`<p class="intro">Hosts come from Nimbus at ${S.nimbus.url}. Add or remove them there.</p>`,
     cells: s => [html`<div class="named">${icon("servers")}<span>${s.name}</span></div>`, Object.keys(s.nodes).join(", ") || "–", S.vms.filter(v => v.server_id === s.id).length,
       S.nimbus.problem ? html`<span class="tag">Unknown</span>` : s.error ? html`<span class="tag bad">Problem</span><div class="sub">${s.error}</div>` : html`<span class="tag ok">Connected</span>`],
     empty: () => S.nimbus.url ? "Nimbus has no active Proxmox hosts. Add one in Nimbus first." : null,
     actions: () => [["nimbus", S.nimbus.url ? "Change Nimbus connection" : "Connect Nimbus", true, S.nimbus.url ? "" : "primary"]] },
   history: {
-    title: "History", key: r => r.id, list: () => S.runs, search: r => r.title,
+    title: "History", sub: () => "Backups, restores, tests and copies", key: r => r.id, list: () => S.runs, search: r => r.title,
     head: ["Name", "Type", "Result", "Started", "Duration", "Progress"],
     cells: r => [r.title, KINDS[r.kind], tag(STATUS, r.status), when(r.started || r.queued), took(r), `${r.done} of ${r.total}`],
     empty: () => "Nothing has run yet.",
@@ -219,26 +209,32 @@ const current = () => { const v = VIEWS[view]; return v.key && v.list().find(x =
 function render() {
   if (!S) return;
   if (!$(".shell")) {
-    put($("#app"), html`<div class="shell"><header class="top"><div class="brand"><img src="icon.svg" alt="">Lifeboat</div><div class="tools"></div></header>
-      <aside class="side"><nav aria-label="Main"></nav></aside>
-      <main class="main"><div class="ribbon"></div><div class="body"></div><section class="detail" hidden aria-label="Details"></section></main></div>`);
+    put($("#app"), html`<div class="shell"><header class="topbar"><button class="topbar-btn burger" data-act="menu" aria-label="Menu">${icon("menu", "", 18)}</button>
+        <a class="brand" href="#" data-view="overview">${mark(36)}<span>Lifeboat</span></a><div class="page-title"></div>
+        <label class="topbar-search">${icon("search")}<input id="filter" type="search" placeholder="Search…" aria-label="Search" autocomplete="off"><kbd>Ctrl K</kbd></label><div class="tools"></div></header>
+      <aside class="aside"><nav aria-label="Primary"></nav><button class="nav-foot" data-act="collapse">${icon("left", "", 12)}<span>Collapse</span></button></aside>
+      <main class="main"><div class="pagehead"></div><div class="body"></div><section class="detail" hidden aria-label="Details"></section></main>
+      <footer class="app-footer"></footer><div class="tasks" hidden></div></div>`);
+    try { $(".shell").classList.toggle("collapsed", localStorage.getItem("lifeboat.menu") === "icons"); } catch { /* the wide menu then */ }
   }
-  const v = VIEWS[view], sel = current(), todo = issues();
-  const running = S.runs.filter(active).length;
-  const counts = { jobs: S.jobs.length, vms: S.vms.length, points: S.points.length, history: running ? `${running} running` : "" };
-  put($(".side nav"), NAV.map(([group, keys]) => html`<h2>${group}</h2>${keys.map(k => html`<button data-view="${k}" ${k === view ? new Safe('aria-current="page"') : ""}>${icon(k)}${VIEWS[k].title}<span class="count">${counts[k]}</span></button>`)}`));
-  put($(".tools"), html`<button data-act="bell" aria-expanded="${bell}" aria-label="Needs attention: ${todo.length}" title="Needs attention">${icon("bell")}${todo.length ? html`<span class="badge">${todo.length}</span>` : ""}</button>
-    <button data-act="theme" aria-label="${dark() ? "Light" : "Dark"} mode" title="${dark() ? "Light" : "Dark"} mode">${icon(dark() ? "sun" : "moon")}</button>
-    <button data-view="settings" aria-label="Settings" title="Settings">${icon("settings")}</button><button data-act="logout" aria-label="Sign out" title="Sign out">${icon("out")}</button>
-    ${bell ? html`<div class="pop">${todo.length ? todo.slice(0, 30).map(issueRow) : html`<p class="quiet">Everything looks good.</p>`}</div>` : ""}`);
+  const v = VIEWS[view], sel = current(), name = x => x.nav || x.title;
+  document.title = `Lifeboat - ${name(v)}`;
+  $(".page-title").textContent = name(v);
+  if ($("#filter").value !== filter) $("#filter").value = filter;
+  put($(".aside nav"), NAV.map(([group, keys]) => html`<div class="nav-cat">${group ? html`<div class="nav-group">${group}</div>` : ""}${keys.map(k =>
+    html`<button class="nav-link" data-view="${k}" title="${name(VIEWS[k])}" ${k === view ? new Safe('aria-current="page"') : ""}>${icon(k)}<span>${name(VIEWS[k])}</span></button>`)}</div>`));
+  put($(".tools"), html`<button class="topbar-btn" data-act="theme" aria-label="Switch to ${dark() ? "light" : "dark"} mode" title="${dark() ? "Light" : "Dark"} mode">${SUN_MOON()}</button>
+    <button class="topbar-menu" data-act="user" aria-haspopup="menu" aria-expanded="${open === "user"}"><span class="avatar" aria-hidden="true">${initials(S.user.name)}</span><span class="who"><b>${S.user.name}</b><small>${S.user.sso ? S.sso?.name || "Single sign-on" : "Lifeboat password"}</small></span>${icon("down", "", 12)}</button>
+    ${open === "user" ? html`<div class="menu" role="menu"><button role="menuitem" data-view="settings">${icon("settings", "", 14)}Settings</button><hr><button role="menuitem" class="red" data-act="logout">${icon("out", "", 14)}Sign out</button></div>` : ""}`);
+  const running = S.runs.filter(active).length, day = Date.now() / 1000 - 86400, failed = S.runs.filter(r => r.status === "failed" && r.finished > day).length;
+  put($(".app-footer"), html`<button data-act="tasks" aria-expanded="${open === "tasks"}"><b>Recent tasks</b><span>Running: <i class="${running ? "run" : ""}">${running}</i></span><span>Error: <i class="${failed ? "bad" : ""}">${failed}</i></span>${icon("down", "", 12)}</button>`);
+  const tasks = $(".tasks");
+  tasks.hidden = open !== "tasks";
+  if (!tasks.hidden) put(tasks, html`<h2>Recent tasks</h2>${S.runs.length ? html`<table><thead><tr><th>Task<th>Type<th>Started<th>Duration<th>Status</tr></thead><tbody>${S.runs.slice(0, 20).map(r =>
+    html`<tr class="pick" data-view="history" data-pick="${r.id}"><td>${r.title}<td>${KINDS[r.kind]}<td class="time">${when(r.started || r.queued)}<td>${took(r)}<td>${tag(STATUS, r.status)}</tr>`)}</tbody></table>` : html`<p class="quiet">Nothing has run yet.</p>`}`);
 
-  const focus = document.activeElement?.id === "filter";
-  const caret = focus && document.activeElement.selectionStart;
-  put($(".ribbon"), html`<h1>${v.title}</h1>${v.actions(sel).map(([act, text, on, cls]) =>
-    html`<button class="btn ${cls}" data-act="${act}" ${on ? "" : new Safe("disabled")}>${text}</button>`)}<span class="grow"></span>
-    ${v.search ? html`<input id="filter" type="search" placeholder="Search" aria-label="Search" style="width:180px" value="${filter}">` : ""}
-    ${view !== "settings" ? html`<button class="btn" data-act="refresh">Refresh</button>` : ""}`);
-  if (focus) { $("#filter").focus(); $("#filter").setSelectionRange(caret, caret); }
+  put($(".pagehead"), html`<h1>${v.title}</h1><p>${v.sub?.()}</p><div class="acts">${v.actions(sel).filter(a => a[2] || a[3] !== "primary" || !v.list().length || sel).map(([act, text, on, cls]) =>
+    html`<button class="btn sm ${cls}" data-act="${act}" ${on ? "" : new Safe("disabled")}>${act.startsWith("add") || act.startsWith("new") ? icon("plus", "", 13) : ""}${text}</button>`)}${v.head ? html`<button class="btn sm icon" data-act="refresh" aria-label="Refresh" title="Refresh">${icon("refresh", "", 14)}</button>` : ""}</div>`);
 
   if (view === "settings") { if (!$(".settings")) put($(".body"), settingsPage()); $(".detail").hidden = true; return; }
 
@@ -269,25 +265,58 @@ async function refresh(fresh) {
   timer = setTimeout(refresh, S.runs.some(active) ? 3000 : 20000);
 }
 
+const mark = px => html`<img class="mark" src="icon.svg" alt="" width="${px}" height="${px}">`;
+const initials = n => { const p = n.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return (p.length > 1 ? p[0][0] + p[1][0] : (p[0] || "?").slice(0, 2)).toUpperCase(); };
+const SUN_MOON = () => new Safe(`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${dark()
+  ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>' : '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'}</svg>`);
+
 function showLogin() {
   clearTimeout(timer); S = null; $("#dialog").close();
-  put($("#app"), html`<div class="login"><form id="login"><div class="brand"><img src="icon.svg" alt="">Lifeboat</div>
-    <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required autofocus>
-    <small>The first password is in the container log: docker compose logs lifeboat</small></label>
-    <div class="error" role="alert"></div><button class="btn primary">Sign in</button></form></div>`);
+  const error = new URLSearchParams(location.search).get("error");
+  if (error) history.replaceState(null, "", "/");
+  put($("#app"), html`<div class="auth"><main><div class="auth-form"><div class="auth-mark">${mark(32)}<span>Lifeboat</span></div><h1>Sign in</h1><p class="to">to Lifeboat</p>
+    <div id="sso"></div><form id="login"><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required autofocus>
+    <small>The first password is in the log: docker compose logs lifeboat</small></label>
+    <div class="error" role="alert">${error}</div><button class="btn primary">Sign in</button></form></div></main><aside class="auth-brand" aria-hidden="true"><p>Lifeboat</p></aside></div>`);
+  api("sso").then(({ name }) => { if (name && $("#sso")) put($("#sso"), html`<a class="btn" href="/api/sso/start">${icon("key", "", 14)}Sign in with ${name}</a><div class="or"><span>or</span></div>`); }).catch(() => {});
 }
 
-const settingsPage = () => html`<div class="settings">
-  <form id="webhook"><h2>Notifications</h2><label class="field"><span>Webhook address</span><input name="url" type="url" value="${S.webhook}" placeholder="http://homeassistant:8123/api/webhook/…">
-  <small>Lifeboat sends title, status and message here when a run fails or has warnings. A Home Assistant webhook works. Leave empty to turn it off.</small></label><button class="btn">Save</button></form>
-  <form id="mail"><h2>Mail report</h2>
-  <div class="row">${field("Mail server", "host", S.mail?.host, "", 'placeholder="mail.smtp2go.com"')}${field("Port", "port", S.mail?.port ?? 587, "", 'type="number" min="1" max="65535"')}</div>
-  <div class="row">${select("Security", "security", [["starttls", "STARTTLS"], ["ssl", "TLS"], ["none", "None"]], S.mail?.security)}${select("Send", "when", [["always", "After every run"], ["problems", "Only with problems"]], S.mail?.when)}</div>
-  <div class="row">${field("User name", "username", S.mail?.username, "", 'autocomplete="off"')}${field("Password", "password", "", "", `type="password" autocomplete="new-password" placeholder="${S.mail?.username ? "Unchanged" : ""}"`)}</div>
-  <div class="row">${field("From", "sender", S.mail?.sender)}${field("To", "to", S.mail?.to)}</div>
-  <small class="hint">Saving sends a test message. Empty the mail server to turn reports off.</small><button class="btn">Save and test</button></form>
-  <form id="password"><h2>Password</h2><label class="field"><span>Current password</span><input name="current" type="password" autocomplete="current-password" required></label>
-  <label class="field"><span>New password</span><input name="new" type="password" autocomplete="new-password" minlength="10" required><small>At least 10 characters. You sign in again afterwards.</small></label><button class="btn">Change password</button></form></div>`;
+let section = "signin";
+const SECTIONS = { signin: ["key", "Single sign-on"], password: ["lock", "Password"], mail: ["envelope", "Mail report"], webhook: ["refresh", "Webhook"], nimbus: ["servers", "Nimbus"] };
+const FORMS = {
+  signin: () => { const c = S.sso || {}, here = location.origin; return html`<form id="sso-form"><h2>Single sign-on</h2><p class="lead">Sign in with Keystone or another OpenID Connect provider. The Lifeboat password keeps working, so that you can get in when the provider itself is down.</p>
+    ${select("Provider", "provider", [["", "Off"], ["keystone", "Keystone"], ["oidc", "Another OpenID Connect provider"]], c.provider || "")}
+    <div id="sso-more"><div class="note" id="sso-steps"></div>
+    <div class="row">${field("Address of the provider", "issuer", c.issuer, "", 'type="url" placeholder="https://keystone.example.com"')}${field("Address of Lifeboat", "public_url", c.public_url || here, "", 'type="url"')}</div>
+    <div class="row">${field("Client ID", "client_id", c.client_id, "", 'autocomplete="off"')}${field("Client secret", "client_secret", "", "", `type="password" autocomplete="new-password" placeholder="${c.client_id ? "Unchanged" : ""}"`)}</div>
+    <div class="row">${field("Group that may use Lifeboat", "group", c.group ?? "admins", "Whoever signs in can delete backups, so only this group gets in.")}<div class="other">${field("Name on the button", "name", c.provider === "oidc" ? c.name : "")}</div></div>
+    <div class="row other">${field("Claim with the groups", "claim", c.claim || "groups")}${field("Scopes", "scope", c.scope || "openid profile email")}</div></div>
+    <div class="error" role="alert"></div><button class="btn primary">Save</button></form>`; },
+  password: () => html`<form id="password"><h2>Password</h2><p class="lead">At least 10 characters. You sign in again afterwards.</p><div class="row">${field("Current password", "current", "", "", 'type="password" autocomplete="current-password" required')}${field("New password", "new", "", "", 'type="password" autocomplete="new-password" minlength="10" required')}</div><div class="error" role="alert"></div><button class="btn primary">Change password</button></form>`,
+  mail: () => html`<form id="mail"><h2>Mail report</h2><p class="lead">Saving sends a test message. Empty the mail server to turn reports off.</p>
+    <div class="row">${field("Mail server", "host", S.mail?.host, "", 'placeholder="mail.smtp2go.com"')}${field("Port", "port", S.mail?.port ?? 587, "", 'type="number" min="1" max="65535"')}</div>
+    <div class="row">${select("Security", "security", [["starttls", "STARTTLS"], ["ssl", "TLS"], ["none", "None"]], S.mail?.security)}${select("Send", "when", [["always", "After every run"], ["problems", "Only with problems"]], S.mail?.when)}</div>
+    <div class="row">${field("User name", "username", S.mail?.username, "", 'autocomplete="off"')}${field("Password", "password", "", "", `type="password" autocomplete="new-password" placeholder="${S.mail?.username ? "Unchanged" : ""}"`)}</div>
+    <div class="row">${field("From", "sender", S.mail?.sender)}${field("To", "to", S.mail?.to)}</div><div class="error" role="alert"></div><button class="btn primary">Save and test</button></form>`,
+  webhook: () => html`<form id="webhook"><h2>Webhook</h2><p class="lead">Lifeboat sends title, status and message here when a run fails or has warnings. A Home Assistant webhook works. Leave empty to turn it off.</p>${field("Address", "url", S.webhook, "", 'type="url" placeholder="http://homeassistant:8123/api/webhook/…"')}<div class="error" role="alert"></div><button class="btn primary">Save</button></form>`,
+  nimbus: () => html`<div><h2>Nimbus</h2><p class="lead">${S.nimbus.url ? `Connected to ${S.nimbus.url}.` : "Not connected yet."} ${S.nimbus.problem}</p><button class="btn primary" data-act="nimbus">${S.nimbus.url ? "Change connection" : "Connect Nimbus"}</button></div>`,
+};
+function settingsPage() {
+  setTimeout(ssoFields);
+  return html`<div class="settings"><div class="subnav"><h3>Settings</h3><div>${Object.entries(SECTIONS).map(([k, [i, t]]) => html`<button class="subnav-item" data-act="section" data-section="${k}" ${k === section ? new Safe('aria-current="page"') : ""}>${icon(i, "", 14)}${t}</button>`)}</div></div>
+    <div class="panel">${FORMS[section]()}</div></div>`;
+}
+/** Shows what belongs to the chosen provider, with the exact values to enter there. */
+function ssoFields() {
+  const f = $("#sso-form");
+  if (!f) return;
+  const kind = f.provider.value, base = f.public_url.value.trim().replace(/\/+$/, "") || location.origin;
+  $("#sso-more").hidden = !kind;
+  f.querySelectorAll(".other").forEach(e => { e.hidden = kind !== "oidc"; });
+  const line = (label, value) => html`<li>${label}: <code>${value}</code></li>`;
+  put($("#sso-steps"), html`${kind === "keystone" ? html`In Keystone: <b>Admin › Applications › Add › My own app</b>, protocol OpenID Connect, with these addresses. Then copy the client ID and secret to here.` : html`Register Lifeboat with your provider as a web app (authorization code with PKCE), with these addresses.`}
+    <ul>${line("Redirect URI", base + "/api/sso/callback")}${line("After signing out", base + "/")}${line("Tile address", base + "/api/sso/start")}</ul>`);
+}
 
 // ---------- dialogs ----------
 function dialog(title, fields, button, submit, danger) {
@@ -442,7 +471,10 @@ const showRun = id => { view = "history"; filter = ""; picked.history = String(i
 // ---------- actions ----------
 const ACTIONS = {
   refresh: () => refresh(true), close: () => $("#dialog").close(),
-  logout: async () => { await api("logout", {}); showLogin(); },
+  logout: async () => { const { next } = await api("logout", {}); if (next) location.href = next; else showLogin(); },
+  user: () => { open = open === "user" ? "" : "user"; render(); }, tasks: () => { open = open === "tasks" ? "" : "tasks"; render(); }, menu: () => $(".shell").classList.toggle("menu-open"),
+  collapse: () => { const icons = $(".shell").classList.toggle("collapsed"); try { localStorage.setItem("lifeboat.menu", icons ? "icons" : ""); } catch { /* only for this visit then */ } },
+  section: (_, b) => { section = b.dataset.section; put($(".body"), settingsPage()); },
   theme: () => { const next = dark() ? "light" : "dark"; try { localStorage.setItem("lifeboat.theme", next); } catch { /* only for this visit then */ } applyTheme(next); render(); },
   quick: quickDialog, share: shareDialog, "add-cloud": cloudDialog, fetch: fetchDialog,
   protect: async p => { await api("points/protect", { server_id: p.server_id, volid: p.volid, on: !p.protected }); toast(p.protected ? "Protection removed" : "Protected against clean-up and deletion"); await refresh(true); },
@@ -451,7 +483,7 @@ const ACTIONS = {
     const { key } = await api(`clouds/${c.id}/key`, { password: f.get("password") });
     dialog(`Recovery key of ${c.name}`, keyText(key), "Close", async () => {}); return false; }),
   "del-cloud": c => confirm("Disconnect cloud", `Lifeboat forgets ${c.name} and its recovery key. The copies stay in the cloud, but you can only open them with that key.`, "Disconnect", () => api("clouds/" + c.id, null, "DELETE")),
-  nimbus: nimbusDialog, bell: () => { bell = !bell; render(); },
+  nimbus: nimbusDialog,
   "go-points": () => { view = "points"; render(); }, "go-jobs": () => { view = "jobs"; render(); },
   "add-storage": () => S.servers.length ? storageDialog() : toast("Nimbus has no active Proxmox hosts yet", true),
   "del-storage": s => confirm("Disconnect storage", `${s.storage} is disconnected from Proxmox on ${s.server}. The files on it stay.`, "Disconnect", () => api(`storages/${s.server_id}/${encodeURIComponent(s.storage)}`, null, "DELETE")),
@@ -470,26 +502,34 @@ const ACTIONS = {
 
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-act],[data-view],[data-key]");
-  if (!b) { if (bell && !e.target.closest(".pop")) { bell = false; render(); } return; }
-  if (b.dataset.act !== "bell") bell = false;
-  if (b.dataset.view) { view = b.dataset.view; filter = b.dataset.filter || ""; if (b.dataset.pick) picked[view] = b.dataset.pick; $(".body").scrollTop = 0; put($(".body"), ""); return render(); }
+  const was = open;
+  if (!["user", "tasks"].includes(b?.dataset.act) && !(open === "tasks" && e.target.closest(".tasks") && !b)) open = "";
+  if (!b) { if (was !== open) render(); return; }
+  if (b.tagName === "A") e.preventDefault();
+  if (b.dataset.view) { view = b.dataset.view; filter = b.dataset.filter || ""; if (b.dataset.pick) picked[view] = b.dataset.pick; $(".shell").classList.remove("menu-open"); $(".body").scrollTop = 0; put($(".body"), ""); return render(); }
   if (b.dataset.key) { picked[view] = b.dataset.key; return render(); }
-  try { await ACTIONS[b.dataset.act](current()); } catch (err) { toast(err.message, true); }
+  try { await ACTIONS[b.dataset.act](current(), b); if (was && !open && S) render(); } catch (err) { toast(err.message, true); }
 });
 document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "k" && $("#filter")) { e.preventDefault(); $("#filter").focus(); }
   if (e.key === "Enter" && e.target.dataset?.key) { picked[view] = e.target.dataset.key; render(); $(`[data-key="${CSS.escape(picked[view])}"]`)?.focus(); }
 });
-document.addEventListener("input", e => { if (e.target.id === "filter") { filter = e.target.value; render(); } });
+document.addEventListener("input", e => {
+  if (e.target.id === "filter") { filter = e.target.value; if (!VIEWS[view].search && filter) { view = "vms"; put($(".body"), ""); } render(); }
+  if (e.target.form?.id === "sso-form") ssoFields();
+});
 document.addEventListener("submit", async e => {
   const id = e.target.id;
-  if (!["login", "webhook", "password", "mail"].includes(id)) return;
+  if (!["login", "webhook", "password", "mail", "sso-form"].includes(id)) return;
   e.preventDefault();
   const body = Object.fromEntries(new FormData(e.target));
   if (id === "mail") body.port = +body.port || 587;
   try {
-    await api(id, body);
+    if ($(".error", e.target)) $(".error", e.target).textContent = "";
+    await api(id === "sso-form" ? "sso" : id, body);
     if (id === "login") { put($("#app"), html`<div class="empty">Loading servers</div>`); await refresh(); }
     else if (id === "password") { showLogin(); toast("Password changed"); }
+    else if (id === "sso-form") { await refresh(); put($(".body"), settingsPage()); toast(body.provider ? "Saved. Sign out to try it" : "Single sign-on is off"); }
     else if (id === "mail") { toast(body.host ? "Saved, a test message is on its way" : "Mail reports are off"); await refresh(); }
     else { S.webhook = body.url; toast("Saved"); }
   } catch (err) { const box = $(".error", e.target); if (box) box.textContent = err.message; else toast(err.message, true); }

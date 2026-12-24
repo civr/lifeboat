@@ -5,11 +5,12 @@ Python with FastAPI and SQLite, and a console in plain JavaScript without a buil
 | File | Does |
 | --- | --- |
 | `app.py` | Web server, sign-in and API |
+| `sso.py` | Sign-in with OpenID Connect |
 | `engine.py` | Schedule, backups, restores, restore tests, reports |
 | `cloud.py` | Cloud copies with rclone |
 | `pve.py` | Calls to Proxmox, through Nimbus |
 | `db.py` | Database |
-| `static/` | The console. The colours are at the top of `style.css` and follow Bastion |
+| `static/` | The console. `style.css` and `icons.js` copy the look of Nimbus; change them when Nimbus changes |
 | `mock_nimbus.py` | A pretend Nimbus with Proxmox hosts, for the tests |
 
 ```sh

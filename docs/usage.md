@@ -2,7 +2,7 @@
 
 ## Overview
 
-The first page answers one question: could I get everything back? **Needs attention** lists what stands in the way, and the bell in the bar shows the same list on every page.
+The first page answers one question: could I get everything back? **Needs attention** lists what stands in the way. Running and recent work is under **Recent tasks** at the bottom of every page.
 
 | Status of a VM | Means |
 | --- | --- |

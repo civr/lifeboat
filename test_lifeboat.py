@@ -7,6 +7,7 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from unittest import mock
 
 TMP = Path(tempfile.mkdtemp())
@@ -18,6 +19,9 @@ import app as web  # noqa: E402
 import cloud  # noqa: E402
 import db  # noqa: E402
 import engine  # noqa: E402
+import sso  # noqa: E402
+import jwt  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from mock_nimbus import TOKEN, G, Nimbus, Proxmox  # noqa: E402
 
 
@@ -343,6 +347,77 @@ class Lifeboat(unittest.TestCase):
             self.assertIn("Backup of dc01: successful", sent[-1][2])
             self.ok("POST", "mail", **{**settings, "password": "", "when": "problems"})
             self.assertEqual(sent[-1][0], "hush")
+
+    # ----- single sign-on, against a pretend Keystone -----
+
+    KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ISSUER = "https://keystone.example.com"
+
+    def provider(self, url, data=None, headers=None):
+        """Answers like Keystone; self.claims and self.signer are changed by the tests."""
+        if url.endswith("/openid-configuration"):
+            i = self.ISSUER
+            return {"issuer": i, "authorization_endpoint": i + "/authorize", "token_endpoint": i + "/token", "jwks_uri": i + "/jwks",
+                    "end_session_endpoint": i + "/logout"}
+        if url.endswith("/jwks"):
+            return {"keys": [{**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(self.KEY.public_key())), "kid": "k1", "alg": "RS256"}]}
+        self.token_request = (data, headers)
+        return {"access_token": "a", "id_token": jwt.encode(self.claims, *self.signer, headers={"kid": "k1"})}
+
+    def sso(self, **claims):
+        """A whole sign-in. Returns where the browser ends."""
+        settings = dict(provider="keystone", issuer=self.ISSUER, public_url="http://testserver", client_id="lifeboat",
+                        client_secret="hush", group="admins")
+        with mock.patch.object(sso, "http_json", self.provider):
+            self.ok("POST", "login", password="test-password")
+            self.ok("POST", "sso", **settings)
+            self.assertNotIn("hush", self.c.get("/api/state").text)
+            self.c.cookies.clear()
+            to = self.c.get("/api/sso/start", follow_redirects=False).headers["location"]
+            q = {k: v[0] for k, v in parse_qs(urlsplit(to).query).items()}
+            self.assertEqual((q["redirect_uri"], q["code_challenge_method"]), ("http://testserver/api/sso/callback", "S256"))
+            now = int(time.time())
+            self.claims = {"iss": self.ISSUER, "aud": "lifeboat", "sub": "1", "iat": now, "exp": now + 60, "nonce": q["nonce"],
+                           "name": "Thijs", "groups": ["admins"], **claims}
+            self.signer = getattr(self, "signer", None) or (self.KEY, "RS256")
+            self.state = q["state"]
+            if getattr(self, "stolen", False):
+                self.c.cookies.clear()
+            r = self.c.get("/api/sso/callback", params={"state": q["state"], "code": "c"}, follow_redirects=False)
+            return r.headers["location"]
+
+    def test_sso(self):
+        self.assertEqual(self.sso(), "/")
+        self.assertEqual(self.ok("GET", "state")["user"], {"name": "Thijs", "sso": True})
+        self.assertIn("code_verifier", self.token_request[0])
+        with mock.patch.object(sso, "http_json", self.provider):
+            again = self.c.get("/api/sso/callback", params={"state": self.state, "code": "c"}, follow_redirects=False)
+            self.assertIn("error=", again.headers["location"])  # an answer works once
+            self.assertTrue(self.ok("POST", "logout")["next"].startswith(self.ISSUER + "/logout?"))
+        self.assertEqual(self.req("GET", "state").status_code, 401)
+        self.ok("POST", "login", password="test-password")  # the password keeps working
+
+    def test_sso_refuses(self):
+        other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        now = int(time.time())
+        for claims, signer in (({"groups": ["family"]}, None), ({"groups": None}, None), ({"aud": "other-app"}, None),
+                               ({"iss": "https://evil.example.com"}, None), ({"nonce": "x"}, None), ({"exp": now - 90}, None),
+                               ({}, (other, "RS256")), ({}, ("hush" * 10, "HS256")), ({}, (None, "none"))):
+            self.signer = signer
+            self.assertIn("/?error=", self.sso(**claims), (claims, signer))
+            self.assertEqual(self.req("GET", "state").status_code, 401)
+
+    def test_sso_answer_in_another_browser(self):
+        self.stolen = True
+        self.assertIn("another%20browser", self.sso())
+
+    def test_sso_secret_stays_with_its_provider(self):
+        self.sso()
+        with mock.patch.object(sso, "http_json", self.provider):
+            r = self.req("POST", "sso", provider="keystone", issuer="https://evil.example.com", public_url="http://testserver", client_id="lifeboat", group="admins")
+            self.assertEqual(r.status_code, 422)
+            self.ok("POST", "sso", provider="")
+        self.assertIsNone(self.c.get("/api/sso").json()["name"])
 
     def test_schedule_and_daylight_saving(self):
         ts = lambda *a: datetime(*a, tzinfo=engine.TZ).timestamp()  # noqa: E731

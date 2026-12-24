@@ -29,5 +29,5 @@ Browser ──> Lifeboat ──> Nimbus ──> Proxmox ──> NAS or USB disk
 
 - **Every backup is a full one.** Compressed, but not incremental, so it takes more space than Veeam.
 - **Whole VMs only.** No restore of single files, and nothing special for Active Directory or SQL. Take care with more than one domain controller: restoring an old copy next to a live one can damage the domain.
-- There is one user, with one password. Signing in through Keystone is not there yet.
+- No roles: everyone who can sign in, with the password or through [Keystone](sign-in.md), can do everything.
 - Proxmox reserves some settings for `root@pam`. Restoring VMs with passthrough hardware, or containers with host folders mounted, may therefore fail through Nimbus.

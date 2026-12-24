@@ -10,18 +10,20 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 
 import cloud as clouds
 import db
 import engine
+import sso
 from pve import PVE, PVEError, nimbus
 
 SESSION_HOURS = 12
-sessions = {}  # hashed cookie -> expiry; a restart signs everyone out
+sessions = {}  # hashed cookie -> who and until when; a restart signs everyone out
 failures = {}  # client address -> times of failed sign-ins
 
 
@@ -48,11 +50,22 @@ def digest(token):
 
 
 def signed_in(request: Request):
-    if sessions.get(digest(request.cookies.get("lifeboat", "")), 0) < time.time():
+    session = sessions.get(digest(request.cookies.get("lifeboat", "")))
+    if not session or session["until"] < time.time():
         raise HTTPException(401, "Please sign in")
     # Together with SameSite=Strict this keeps other websites from sending commands.
     if request.method != "GET" and "application/json" not in request.headers.get("content-type", ""):
         raise HTTPException(415, "Expected JSON")
+    return session
+
+
+def open_session(request: Request, response: Response, name, id_token=None):
+    for key in [k for k, s in list(sessions.items()) if s["until"] < time.time()]:
+        sessions.pop(key, None)
+    token = secrets.token_urlsafe(32)
+    sessions[digest(token)] = {"until": time.time() + SESSION_HOURS * 3600, "name": name, "id_token": id_token}
+    https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie("lifeboat", token, httponly=True, samesite="strict", secure=https, max_age=SESSION_HOURS * 3600)
 
 
 @asynccontextmanager
@@ -97,18 +110,90 @@ def login(body: Login, request: Request, response: Response):
         failures[client] = recent + [time.time()]
         raise HTTPException(401, "That password is not correct")
     failures.pop(client, None)
-    for key in [k for k, t in sessions.items() if t < time.time()]:
-        sessions.pop(key, None)
-    token = secrets.token_urlsafe(32)
-    sessions[digest(token)] = time.time() + SESSION_HOURS * 3600
-    https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
-    response.set_cookie("lifeboat", token, httponly=True, samesite="strict", secure=https, max_age=SESSION_HOURS * 3600)
+    open_session(request, response, "admin")
     return {}
 
 
 @app.post("/api/logout", dependencies=auth)
 def logout(request: Request):
-    sessions.pop(digest(request.cookies["lifeboat"]), None)
+    session = sessions.pop(digest(request.cookies["lifeboat"]), None)
+    return {"next": sso.logout_url(session["id_token"]) if session and session["id_token"] else None}
+
+
+# ---------- single sign-on ----------
+
+@app.get("/api/sso")
+def sso_public():
+    """For the sign-in page, so without a session."""
+    c = sso.config()
+    return {"name": c and c["name"]}
+
+
+@app.get("/api/sso/start")
+def sso_start(request: Request):
+    try:
+        url, browser = sso.start()
+    except PVEError as e:
+        return RedirectResponse("/?error=" + quote(str(e)), 303)
+    response = RedirectResponse(url, 303)
+    # Lax, because the browser comes back from another site. It ties the answer to the browser that asked.
+    response.set_cookie("lifeboat_sso", browser, httponly=True, samesite="lax", max_age=sso.WAIT, path="/api/sso",
+                        secure=request.headers.get("x-forwarded-proto", request.url.scheme) == "https")
+    return response
+
+
+@app.get("/api/sso/callback")
+def sso_callback(request: Request, state: str = "", code: str = "", error: str = "", error_description: str = ""):
+    try:
+        if error:
+            sso.pending.pop(state, None)
+            raise PVEError(f"The sign-in provider answered: {(error_description or error)[:200]}", 400)
+        person = sso.finish(state, code, request.cookies.get("lifeboat_sso"))
+    except PVEError as e:
+        response = RedirectResponse("/?error=" + quote(str(e)), 303)
+    else:
+        response = RedirectResponse("/", 303)
+        open_session(request, response, person["name"], person["id_token"])
+    response.delete_cookie("lifeboat_sso", path="/api/sso")
+    return response
+
+
+class SsoIn(BaseModel):
+    provider: Literal["", "keystone", "oidc"]
+    name: str = Field(default="", max_length=60)
+    issuer: str = Field(default="", max_length=300)
+    public_url: str = Field(default="", max_length=300)
+    client_id: str = Field(default="", max_length=300)
+    client_secret: str = Field(default="", max_length=500)
+    group: str = Field(default="", max_length=200)
+    claim: str = Field(default="groups", pattern=r"^[\w:./-]+$", max_length=100)
+    scope: str = Field(default="openid profile email", pattern=r"^openid( [\w:./-]+)*$", max_length=300)
+
+
+@app.post("/api/sso", dependencies=auth)
+def save_sso(body: SsoIn):
+    if not body.provider:
+        db.set_setting("sso", "null")
+        return {}
+    c, old = body.model_dump(), sso.config() or {}
+    for key in ("name", "issuer", "public_url", "client_id", "client_secret", "group"):
+        c[key] = c[key].strip()
+    c["issuer"], c["public_url"] = c["issuer"].rstrip("/"), c["public_url"].rstrip("/")
+    c["name"] = c["name"] or ("Keystone" if body.provider == "keystone" else "single sign-on")
+    if body.provider == "keystone":
+        c["claim"] = "groups"
+    for key, label in (("issuer", "the address of the provider"), ("public_url", "the address of Lifeboat")):
+        if not re.match(r"^https?://[^/\s?#]+(/[^\s?#]*)?$", c[key]):
+            raise HTTPException(422, f"Enter {label}, starting with https://")
+    if not c["client_id"] or not c["group"]:
+        raise HTTPException(422, "Enter the client ID and the group that may use Lifeboat")
+    if not c["client_secret"]:
+        # Never send the stored secret to a provider it was not entered for.
+        if (old.get("issuer"), old.get("client_id")) != (c["issuer"], c["client_id"]):
+            raise HTTPException(422, "Enter the client secret")
+        c["client_secret"] = old["client_secret"]
+    c["issuer"] = sso.discover(c["issuer"])["issuer"]
+    db.set_setting("sso", json.dumps(c))
     return {}
 
 
@@ -135,6 +220,11 @@ def load_jobs():
     return jobs
 
 
+def sso_settings():
+    c = sso.config()
+    return c and {k: v for k, v in c.items() if k != "client_secret"}
+
+
 def mail_settings():
     settings = json.loads(db.setting("mail", "null"))
     return settings and {k: v for k, v in settings.items() if k != "password"}
@@ -147,7 +237,7 @@ def cloud_details(c):
 
 
 @app.get("/api/state", dependencies=auth)
-def state(fresh: bool = False):
+def state(fresh: bool = False, session: dict = Depends(signed_in)):
     jobs, data = load_jobs(), engine.overview(0 if fresh else 20)
     tests = {(t["server_id"], t["vmid"]): t for t in db.rows(
         "SELECT server_id,vmid,status,message,finished,run_id,MAX(id) FROM items "
@@ -181,6 +271,7 @@ def state(fresh: bool = False):
                    "(SELECT COUNT(*) FROM items i WHERE i.run_id=r.id AND i.status NOT IN ('pending','running')) done "
                    "FROM runs r ORDER BY r.id DESC LIMIT 200")
     return {"servers": servers, "vms": vms, "points": points, "jobs": jobs, "runs": runs,
+            "user": {"name": session["name"], "sso": bool(session["id_token"])}, "sso": sso_settings(),
             "webhook": db.setting("webhook"), "mail": mail_settings(), "copies": copies,
             "clouds": [{**c, **cloud_details(c)} for c in db.rows("SELECT id,name,type,settings,upload_limit,synced FROM clouds ORDER BY name")],
             "today": time.time(), "days": engine.backups_per_day(),
@@ -654,7 +745,7 @@ def save_webhook(body: WebhookIn):
 @app.get("/{name}")
 @app.get("/")
 def page(name: str = "index.html"):
-    if name not in ("index.html", "app.js", "style.css", "icon.svg"):
+    if name not in ("index.html", "app.js", "icons.js", "style.css", "icon.svg"):
         raise HTTPException(404)
     return FileResponse(Path(__file__).parent / "static" / name)
 

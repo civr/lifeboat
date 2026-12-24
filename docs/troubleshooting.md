@@ -17,4 +17,6 @@ Start with **History**: choose the run and read its log. The log of Lifeboat its
 | There is no folder 'dump' there | Enter the folder that holds `dump`. Proxmox makes `dump` with the first backup |
 | Cloud copies suddenly fail | Microsoft: the client secret may have expired. Google: the app may still be in testing mode |
 | Old copy could not be removed | Your tenant may not allow permanent deletion. Remove it by hand and choose **Check contents** |
+| … is not in the group "admins" | Add the person to that group in Keystone, or enter another group under **Settings › Single sign-on** |
+| This provider calls itself … | Enter the address of Keystone exactly as Keystone itself knows it |
 | Mail could not be sent | Save the settings again under **Settings**; that sends a test message and shows the error |
