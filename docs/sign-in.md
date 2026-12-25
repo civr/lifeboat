@@ -1,6 +1,6 @@
 # Signing in with Keystone or another provider
 
-Lifeboat supports OpenID Connect. Set it up under **Settings › Single sign-on**.
+Lifeboat supports OpenID Connect. Set it up under **Settings › Security › Single sign-on**.
 
 ## Keystone
 
@@ -16,9 +16,13 @@ Lifeboat supports OpenID Connect. Set it up under **Settings › Single sign-on*
    ![The settings for Keystone](images/sign-in.png)
 
 3. Copy the client ID and client secret to Lifeboat, fill in the address of Keystone, and save. Lifeboat checks the address straight away.
-4. Sign out and choose **Sign in with Keystone**.
+4. Turn on **Enable single sign-on** and save. Then sign out and choose **Sign in with Keystone**.
 
 **Address of Lifeboat** must be the address in your browser, including `https://` and a port if you use one. If it differs from what Keystone has, Keystone refuses the sign-in.
+
+## Without a click
+
+With **Go straight to the provider** on, which is the standard, opening Lifeboat signs you in through Keystone by itself, also from its tile there. After signing out you stay on the sign-in page. For the password, open `https://<lifeboat>/?choose`.
 
 ## Another provider
 

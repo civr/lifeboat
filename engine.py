@@ -288,7 +288,7 @@ def send_mail(settings, subject, body):
 
 def mail_report(run_id, title, status):
     settings = json.loads(setting("mail", "null"))
-    if not settings or (status == "ok" and settings["when"] != "always"):
+    if not settings or not settings.get("enabled", True) or (status == "ok" and settings["when"] != "always"):
         return
     items = rows("SELECT * FROM items WHERE run_id=? ORDER BY id", run_id)
     lines = [f"{title}: {RESULTS[status]}", ""]

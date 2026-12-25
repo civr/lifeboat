@@ -13,7 +13,8 @@ const swap = (el, content) => { const now = esc(content); if (el.now !== now) { 
 
 // Light or dark: a choice per browser, else what the system uses.
 const dark = () => document.documentElement.classList.contains("dark");
-let L = JSON.parse(document.body.dataset.look || "{}");  // the house style, which the server puts in the page
+let L = JSON.parse(document.body.dataset.look || "{}"), saved = L;  // the house style as shown, and as saved; the server puts it in the page
+const appName = () => L.title || "Lifeboat";
 const applyTheme = t => document.documentElement.classList.toggle("dark", t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
 try { applyTheme(localStorage.getItem("lifeboat.theme")); } catch { applyTheme(); }
 
@@ -252,7 +253,7 @@ function render() {
     try { $(".shell").classList.toggle("collapsed", localStorage.getItem("lifeboat.menu") === "icons"); } catch { /* the wide menu then */ }
   }
   const v = VIEWS[view], sel = current(), name = x => x.nav || x.title;
-  document.title = `Lifeboat - ${name(v)}`;
+  document.title = `${appName()} - ${name(v)}`;
   $(".page-title").textContent = name(v);
   if ($("#filter").value !== filter) $("#filter").value = filter;
   swap($(".aside nav"), NAV.map(([group, keys]) => html`<div class="nav-cat">${group ? html`<div class="nav-group">${group}</div>` : ""}${keys.filter(k => k !== "settings" || isAdmin()).map(k =>
@@ -279,6 +280,7 @@ function render() {
   swap($(".pagehead"), html`<h1>${v.title}</h1><p>${v.sub?.()}</p><div class="acts">${v.actions(sel).filter(a => may(a[0], sel)).filter(a => a[2] || a[3] !== "primary" || !v.list().length || sel).map(([act, text, on, cls]) =>
     html`<button class="btn sm ${cls}" data-act="${act}" ${on ? "" : new Safe("disabled")}>${act.startsWith("add") || act.startsWith("new") ? icon("plus", "", 13) : ""}${text}</button>`)}${v.head ? html`<button class="btn sm icon" data-act="refresh" aria-label="Refresh" title="Refresh">${icon("refresh", "", 14)}</button>` : ""}</div>`);
 
+  $(".pagehead").hidden = view === "settings";
   if (view === "settings") { if (!$(".settings")) put($(".body"), settingsPage()); $(".detail").hidden = true; return; }
 
   if (v.page) { $(".detail").hidden = true; const y = $(".body").scrollTop; put($(".body"), v.page()); $(".body").scrollTop = y; return; }
@@ -310,9 +312,9 @@ async function refresh(fresh) {
   timer = setTimeout(refresh, S.runs.some(active) ? 3000 : 20000);
 }
 
-const mark = px => html`<img class="mark" src="icon.svg" alt="" width="${px}" height="${px}">`;
+const mark = px => html`<img class="mark" src="${L.icon || "icon.svg?c=" + L.accent?.slice(1)}" alt="" width="${px}" height="${px}">`;
 /** The logo of the house style, or else Lifeboat's own mark. A wide logo carries the name itself. */
-const brandName = px => L.logo ? html`<span class="logo"><img src="${L.logo}" alt="" data-logo></span><span>Lifeboat</span>` : html`${mark(px)}<span>Lifeboat</span>`;
+const brandName = px => L.logo ? html`<span class="logo"><img src="${L.logo}" alt="${appName()}" data-logo></span><span>${appName()}</span>` : html`${mark(px)}<span>${appName()}</span>`;
 /** As Bastion does: is the logo wide, and is it all white or all dark? Then the style sheet can keep it visible. */
 document.addEventListener("load", e => {
   const img = e.target;
@@ -325,19 +327,34 @@ document.addEventListener("load", e => {
   const tone = !n || n > w * h * .9 || colour > n * .15 ? "" : sum / n > 220 ? "white" : sum / n < 40 ? "dark" : "";
   img.parentElement.className = `logo ${img.naturalWidth > img.naturalHeight * 2 ? "wide" : ""} ${tone}`;
 }, true);
-function wear(look) { L = { ...L, ...look }; document.documentElement.style.setProperty("--primary", L.accent); if ($(".brand")) put($(".brand"), brandName(36)); $("link[rel=icon]").href = "icon.svg?v=" + L.accent.slice(1); }
+/** Shows a house style, saved or not. The same style sheet as look_css in app.py. */
+function wear(look) {
+  L = { ...L, ...look };
+  $("#house-style").textContent = `:root{--primary:${L.accent}}` + (L.page ? `html:not(.dark){--bg:${L.page};--nav:${L.page}}` : "");
+  if ($(".brand")) swap($(".brand"), brandName(36));
+  $("link[rel=icon]").href = L.icon || "icon.svg?c=" + L.accent.slice(1);
+}
 
 const initials = n => { const p = n.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return (p.length > 1 ? p[0][0] + p[1][0] : (p[0] || "?").slice(0, 2)).toUpperCase(); };
 const SUN_MOON = () => new Safe(`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${dark()
   ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>' : '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'}</svg>`);
 
-function showLogin() {
-  clearTimeout(timer); S = null; $("#dialog").close();
+const WELCOME = "Here you back up your virtual machines and get them back when something breaks. Sign in to see how they are doing.";
+/** Straight on to the provider, but only when Lifeboat is opened: not after signing out, an error, a reload or /?choose. */
+const mayGoOn = () => { const q = new URLSearchParams(location.search), out = sessionStorage.getItem("lifeboat.out"); sessionStorage.removeItem("lifeboat.out");
+  return !out && !q.has("error") && !q.has("choose") && performance.getEntriesByType("navigation")[0]?.type === "navigate"; };
+let opened = false;
+async function showLogin() {
+  clearTimeout(timer); S = null; view = "overview"; $("#dialog").close();
+  if (!opened) {
+    opened = true;
+    if (mayGoOn() && (await api("sso").catch(() => ({}))).direct) return location.replace("/api/sso/start");
+  }
   const error = new URLSearchParams(location.search).get("error");
   if (error) history.replaceState(null, "", "/");
-  notes = [];
+  notes = []; wear(saved);
   put($("#app"), html`<main class="signin" ${L.photo ? new Safe(`style="background-image:url('${esc(L.photo)}')"`) : ""}><div class="signin-box">
-    <section class="intro"><div class="signin-brand">${brandName(28)}</div><h1>Welcome to Lifeboat</h1><p>Here you back up your virtual machines and get them back when something breaks. Sign in to see how they are doing.</p></section>
+    <section class="intro"><div class="signin-brand">${brandName(28)}</div><h1>${L.claim || `Welcome to ${appName()}`}</h1><p>${L.text || WELCOME}</p></section>
     <section class="signin-panel"></section></div><span class="powered">Powered by Willems Consultancy · ${L.version}</span></main>`);
   api("sso").catch(() => ({})).then(({ name }) => {
     const panel = $(".signin-panel");
@@ -354,51 +371,93 @@ function showLogin() {
   });
 }
 
-let section = "signin";
-const SECTIONS = { look: ["look", "Appearance"], signin: ["key", "Single sign-on"], password: ["lock", "Password"], mail: ["envelope", "Mail report"], webhook: ["refresh", "Webhook"], nimbus: ["servers", "Nimbus"] };
-const FORMS = {
-  look: () => html`<form id="copy-look"><h2>Appearance</h2><p class="lead">Take over the accent, logo and sign-in photo of your Bastion or Nimbus, so that Lifeboat looks the same. Copy again after you change it there.</p>
-    <div class="row withbtn">${field("Address of Bastion or Nimbus", "url", "", "", 'type="url" required placeholder="https://bastion.example.com"')}<button class="btn primary">Copy</button></div><div class="error" role="alert"></div></form>
-    <form id="look"><h2>Or set it yourself</h2><div class="row"><label class="field"><span>Accent</span><input type="color" name="accent" value="${L.accent}"></label>
-      <label class="field"><span>Logo</span><input type="file" name="logo" accept="image/png,image/jpeg,image/webp,image/svg+xml"><small>${L.logo ? "In use. Choose a file to replace it." : "PNG, SVG, JPEG or WebP, up to 1 MB."}</small></label>
-      <label class="field"><span>Photo behind the sign-in page</span><input type="file" name="photo" accept="image/png,image/jpeg,image/webp"><small>${L.photo ? "In use. Choose a file to replace it." : "JPEG, PNG or WebP, up to 8 MB."}</small></label></div>
-    <div class="error" role="alert"></div><button class="btn primary">Save</button> <button type="button" class="btn" data-act="plain-look">Back to standard</button></form>`,
-  signin: () => { const c = S.sso || {}, here = location.origin; return html`<form id="sso-form"><h2>Single sign-on</h2><p class="lead">Sign in with Keystone or another OpenID Connect provider. The Lifeboat password keeps working, so that you can get in when the provider itself is down.</p>
-    <div class="row">${select("Provider", "provider", [["", "Off"], ["keystone", "Keystone"], ["oidc", "Another OpenID Connect provider"]], c.provider || "")}
-      ${[["Name on the button", "name", c.provider === "oidc" ? c.name : ""], ["Claim with the groups", "claim", c.claim || "groups"], ["Scopes", "scope", c.scope || "openid profile email"]].map(f => html`<div class="other">${field(...f)}</div>`)}</div>
-    <div id="sso-more"><div class="note" id="sso-steps"></div>
-    <div class="row">${field("Address of the provider", "issuer", c.issuer, "", 'type="url" placeholder="https://keystone.example.com"')}${field("Address of Lifeboat", "public_url", c.public_url || here, "", 'type="url"')}</div>
-    <div class="row">${field("Client ID", "client_id", c.client_id, "", 'autocomplete="off"')}${field("Client secret", "client_secret", "", "", `type="password" autocomplete="new-password" placeholder="${c.client_id ? "Unchanged" : ""}"`)}</div>
-    <div class="row">${field("Group of administrators", "group", c.group ?? "admins", "Can do everything.")}${field("Group of operators", "operator_group", c.operator_group, "Run, restore and test. Cannot delete or change settings.", 'placeholder="None"')}${field("Group of viewers", "viewer_group", c.viewer_group, "Can only look.", 'placeholder="None"')}</div>
-    </div>
-    <div class="error" role="alert"></div><button class="btn primary">Save</button></form>`; },
-  password: () => html`<form id="password"><h2>Password</h2><p class="lead">At least 10 characters. You sign in again afterwards.</p><div class="row">${field("Current password", "current", "", "", 'type="password" autocomplete="current-password" required')}${field("New password", "new", "", "", 'type="password" autocomplete="new-password" minlength="10" required')}</div><div class="error" role="alert"></div><button class="btn primary">Change password</button></form>`,
-  mail: () => html`<form id="mail"><h2>Mail report</h2><p class="lead">Saving sends a test message. Empty the mail server to turn reports off.</p>
-    <div class="row">${field("Mail server", "host", S.mail?.host, "", 'placeholder="mail.smtp2go.com"')}${field("Port", "port", S.mail?.port ?? 587, "", 'type="number" min="1" max="65535"')}</div>
-    <div class="row">${select("Security", "security", [["starttls", "STARTTLS"], ["ssl", "TLS"], ["none", "None"]], S.mail?.security)}${select("Send", "when", [["always", "After every run"], ["problems", "Only with problems"]], S.mail?.when)}</div>
-    <div class="row">${field("User name", "username", S.mail?.username, "", 'autocomplete="off"')}${field("Password", "password", "", "", `type="password" autocomplete="new-password" placeholder="${S.mail?.username ? "Unchanged" : ""}"`)}</div>
-    <div class="row">${field("From", "sender", S.mail?.sender)}${field("To", "to", S.mail?.to)}</div><div class="error" role="alert"></div><button class="btn primary">Save and test</button></form>`,
-  webhook: () => html`<form id="webhook"><h2>Webhook</h2><p class="lead">Lifeboat sends title, status and message here when a run fails or has warnings. A Home Assistant webhook works. Leave empty to turn it off.</p>${field("Address", "url", S.webhook, "", 'type="url" placeholder="http://homeassistant:8123/api/webhook/…"')}<div class="error" role="alert"></div><button class="btn primary">Save</button></form>`,
-  nimbus: () => html`<div><h2>Nimbus</h2><p class="lead">${S.nimbus.url ? `Connected to ${S.nimbus.url}.` : "Not connected yet."} ${S.nimbus.problem}</p><button class="btn primary" data-act="nimbus">${S.nimbus.url ? "Change connection" : "Connect Nimbus"}</button></div>`,
+// ---------- settings: built like those of Nimbus, with the branding of Bastion ----------
+const GROUPS = [
+  { id: "security", label: "Security", icon: "shield", tabs: [["signin", "Single sign-on"], ["password", "Password"]] },
+  { id: "appearance", label: "Appearance", icon: "grid", tabs: [["branding", "Branding"], ["signinpage", "Sign-in page"]] },
+  { id: "notifications", label: "Notifications", icon: "bell", tabs: [["mail", "Email / SMTP"], ["webhook", "Webhook"]] },
+  { id: "system", label: "System", icon: "settings", tabs: [["nimbus", "Connection"]] },
+];
+let tab = "signin", pics = {}, clean = "";  // pics: pictures that are chosen or removed, but not saved yet
+const ACCENTS = ["#0078d4", "#0a7a3f", "#5e5ce6", "#bf3989", "#d70015", "#c2410c", "#0e7490", "#1d1d1f"], PAGES = ["", "#ffffff", "#f7f6f2", "#f2f6f3", "#f1f4f9", "#f7f3f6"];
+const PICTURES = { logo: ["logo", "image/png,image/jpeg,image/webp,image/svg+xml", 1024, "PNG, SVG, JPEG or WebP, up to 1 MB. A white logo gets a dark plate on light places."],
+  icon: ["icon", "image/png,image/svg+xml,image/x-icon,.ico", 512, "The browser tab, and the top bar without a logo. Square PNG, SVG or ICO, up to 512 kB."],
+  photo: ["photo", "image/jpeg,image/png,image/webp", 8192, "JPEG, PNG or WebP, up to 8 MB; a wide photo works best. Without one the page is a calm gradient in the accent colour."] };
+const part = (title, lead, body, aside = "") => html`<section class="panel"><header><div><h2>${title}</h2>${lead ? html`<p class="lead">${lead}</p>` : ""}</div>${aside}</header>${body}</section>`;
+const toggle = (label, name, on, hint) => html`<label class="toggle"><span><b>${label}</b>${hint ? html`<small>${hint}</small>` : ""}</span><input type="checkbox" role="switch" name="${name}" ${on ? new Safe("checked") : ""}></label>`;
+const copyField = (label, key) => html`<div class="field"><span>${label}</span><div class="copy"><input readonly data-address="${key}" aria-label="${label}"><button type="button" class="btn" data-act="copy-value">Copy</button></div></div>`;
+const colour = (label, name, value, presets, hint) => html`<div class="field"><span>${label}</span><div class="colour"><input name="${name}" value="${value}" placeholder="Standard" maxlength="7" pattern="#[0-9a-fA-F]{6}" ${name === "accent" ? "required" : ""} aria-label="${label}"><label class="well" title="Choose a colour"><input type="color" data-well="${name}" value="${value || "#fafafa"}" aria-label="Choose: ${label}"></label></div>
+  <div class="swatches">${presets.map(c => html`<button type="button" data-act="swatch" data-name="${name}" data-c="${c}" style="--c:${c || "#fafafa"}" title="${c || "Standard"}" aria-label="${c || "Standard"}"></button>`)}</div><small>${hint}</small></div>`;
+const picture = (key, label, preview) => html`<div class="field"><span>${label}</span>${preview}<div class="picks"><label class="btn sm">${icon("upload", "", 12)}${L[key] ? "Replace" : "Upload"} ${PICTURES[key][0]}<input type="file" data-pic="${key}" accept="${PICTURES[key][1]}"></label>${L[key] ? html`<button type="button" class="btn sm" data-act="drop-pic" data-pic="${key}">Remove</button>` : ""}</div><small>${PICTURES[key][3]}</small></div>`;
+const logoShown = () => picture("logo", "Logo", html`<div class="pv-logo"><div class="on-bar">${L.logo ? html`<span class="logo"><img src="${L.logo}" alt="Logo on the top bar" data-logo></span>` : "No logo"}</div><div class="on-page">${L.logo ? html`<span class="logo"><img src="${L.logo}" alt="Logo on the sign-in page" data-logo></span>` : "No logo"}</div></div>`);
+const iconShown = () => picture("icon", "Icon", html`<div class="pv-icon"><span class="on-tab">${mark(16)}<span>${appName()}</span></span><span class="on-bar">${mark(28)}</span></div>`);
+const photoShown = () => picture("photo", "Background photo", "");
+const pageShown = () => html`<div class="pv-page signin" ${L.photo ? new Safe(`style="background-image:url('${esc(L.photo)}')"`) : ""}><div class="signin-box"><div class="intro"><div class="signin-brand">${brandName(16)}</div><b>${L.claim || `Welcome to ${appName()}`}</b><p>${L.text || WELCOME}</p></div><div class="signin-panel"><b>Sign in</b><i></i><i></i><i class="go"></i></div></div></div>`;
+
+const TABS = {
+  signin: () => { const c = S.sso || {}; return html`<form id="sso-form">${part("Single sign-on", "Sign in with Keystone or any other OpenID Connect provider. The Lifeboat password keeps working, for when that is down.", html`
+    <div class="toggles">${toggle("Enable single sign-on", "enabled", c.enabled, "People can sign in through the provider")}${toggle("Go straight to the provider", "direct", c.direct !== false, html`Without a click. For the password: <code>/?choose</code>`)}</div>
+    <div class="grid four">${select("Identity provider", "provider", [["keystone", "Keystone"], ["oidc", "Another OpenID Connect provider"]], c.provider || "keystone")}
+      ${field("Address of the provider", "issuer", c.issuer, "", 'type="url" placeholder="https://keystone.example.com"')}${field("Address of Lifeboat", "public_url", c.public_url || location.origin, "", 'type="url"')}
+      ${field("Client ID", "client_id", c.client_id, "", 'autocomplete="off"')}${field("Client secret", "client_secret", "", "", `type="password" autocomplete="new-password" placeholder="${c.client_id ? "Unchanged" : ""}"`)}
+      <div class="other">${field("Name on the button", "name", c.provider === "oidc" ? c.name : "")}</div><div class="other">${field("Claim with the groups", "claim", c.claim || "groups")}</div><div class="other">${field("Scopes", "scope", c.scope || "openid profile email")}</div>
+      ${field("Group of administrators", "group", c.group ?? "admins", "Can do everything")}${field("Group of operators", "operator_group", c.operator_group, "Run, restore and test, not delete", 'placeholder="None"')}${field("Group of viewers", "viewer_group", c.viewer_group, "Can only look", 'placeholder="None"')}</div>
+    <h3>Enter these at the provider<span class="ks">, in Keystone under Admin › Applications › Add › My own app</span></h3>
+    <div class="grid">${copyField("Redirect URI", "/api/sso/callback")}${copyField("After signing out", "/")}${copyField("Tile address", "/api/sso/start")}</div>`)}</form>`; },
+  password: () => html`<form id="password">${part("Password", "The password of Lifeboat itself, at least 10 characters. Everyone signs in again afterwards.", html`<div class="grid">${field("Current password", "current", "", "", 'type="password" autocomplete="current-password" required')}${field("New password", "new", "", "", 'type="password" autocomplete="new-password" minlength="10" required')}</div>`)}</form>`,
+  branding: () => html`<form id="look">${part("Branding", "Shown in the top bar, in the browser tab and on the sign-in page. Changes preview straight away.", html`<div class="grid">
+      ${field("Title", "title", L.title, "The name of this app", 'maxlength="40" placeholder="Lifeboat"')}<div id="pv-logo">${logoShown()}</div><div id="pv-icon">${iconShown()}</div>
+      ${colour("Accent colour", "accent", L.accent, ACCENTS, "Buttons, links and the current menu item")}${colour("Background", "page", L.page, PAGES, "Behind the panels, in the light theme")}</div>`, html`<button type="button" class="btn sm" data-act="plain-look">Use standard</button>`)}</form>
+    <form id="copy-look">${part("Take over from Bastion or Nimbus", "Copies the colours, logo, icon and sign-in photo, so that Lifeboat looks the same. Copy again after a change there.", html`<div class="copy wide-copy"><input name="url" type="url" required placeholder="https://bastion.example.com" aria-label="Address of Bastion or Nimbus"><button class="btn primary">Copy</button></div>`)}</form>`,
+  signinpage: () => html`<form id="look">${part("Sign-in page", "What people see before they sign in.", html`<div class="halves"><div><div id="pv-photo">${photoShown()}</div>
+      ${field("Welcome title", "claim", L.claim, "", `maxlength="120" placeholder="Welcome to ${esc(appName())}"`)}
+      <label class="field"><span>Welcome text</span><textarea name="text" maxlength="300" rows="4" placeholder="${WELCOME}">${L.text}</textarea></label></div>
+    <div class="field"><span>Preview</span><div id="pv-page">${pageShown()}</div></div></div>`)}</form>`,
+  mail: () => { const m = S.mail || {}; return html`<form id="mail">${part("Email reports", "What happened in each run. Saving sends a test message.", html`
+    <div class="toggles">${toggle("Send email reports", "enabled", S.mail && m.enabled !== false, "Runs with warnings or failures")}${toggle("Successful runs too", "always", m.when !== "problems", "A report after every run")}</div>
+    <div class="grid">${field("SMTP host", "host", m.host, "", 'placeholder="mail.smtp2go.com"')}${field("Port", "port", m.port ?? 587, "", 'type="number" min="1" max="65535"')}${select("Security", "security", [["starttls", "STARTTLS"], ["ssl", "TLS"], ["none", "None"]], m.security)}
+      ${field("User name", "username", m.username, "", 'autocomplete="off"')}${field("Password", "password", "", "", `type="password" autocomplete="new-password" placeholder="${m.username ? "Unchanged" : ""}"`)}${field("Sender address", "sender", m.sender, "", 'placeholder="lifeboat@example.com"')}
+      ${field("Recipients", "to", m.to, "Separate addresses with a comma", 'placeholder="you@example.com"')}</div>`)}</form>`; },
+  webhook: () => html`<form id="webhook">${part("Webhook", "Lifeboat sends title, status and message here as JSON when a run fails or has warnings. A Home Assistant webhook works. Leave empty to turn it off.", field("Address", "url", S.webhook, "", 'type="url" placeholder="http://homeassistant:8123/api/webhook/…"'))}</form>`,
+  nimbus: () => html`${part("Nimbus", "Lifeboat reaches Proxmox only through Nimbus.", html`<dl><dt>Status</dt><dd>${S.nimbus.problem ? html`<span class="tag bad">Problem</span> ${S.nimbus.problem}` : S.nimbus.url ? html`<span class="tag ok">Connected</span>` : html`<span class="tag">Not connected</span>`}</dd><dt>Address</dt><dd>${S.nimbus.url || "–"}</dd><dt>Hosts</dt><dd>${S.servers.map(x => x.name).join(", ") || "–"}</dd></dl>`,
+      html`<button class="btn sm" data-act="nimbus">${S.nimbus.url ? "Change connection" : "Connect Nimbus"}</button>`)}${part("About", "", html`<dl><dt>Version</dt><dd><code>${L.version}</code></dd></dl>`)}`,
 };
+const mainForm = () => $(".pane form:not(#copy-look)");
+const values = f => JSON.stringify([...new FormData(f)].filter(([, v]) => typeof v === "string"));
+const dirty = () => { const f = mainForm(); return !!f && (values(f) !== clean || Object.keys(pics).length > 0); };
 function settingsPage() {
-  setTimeout(ssoFields);
-  return html`<div class="settings"><div class="subnav"><h3>Settings</h3><div>${Object.entries(SECTIONS).map(([k, [i, t]]) => html`<button class="subnav-item" data-act="section" data-section="${k}" ${k === section ? new Safe('aria-current="page"') : ""}>${icon(i, "", 14)}${t}</button>`)}</div></div>
-    <div class="panel">${FORMS[section]()}</div></div>`;
+  const group = GROUPS.find(g => g.tabs.some(([id]) => id === tab));
+  pics = {}; wear(saved); setTimeout(() => { const f = mainForm(); ssoFields(); clean = f ? values(f) : ""; settingsState(); });
+  return html`<div class="settings"><div class="subnav"><h3>Settings</h3><div>${GROUPS.map(g => html`<button class="subnav-item" data-act="tab" data-tab="${g.tabs[0][0]}" ${g === group ? new Safe('aria-current="page"') : ""}>${icon(g.icon, "", 14)}${g.label}</button>`)}</div></div>
+    <div class="pane"><h1>${group.label}</h1>${group.tabs.length > 1 ? html`<div class="tabrow"><div role="tablist" aria-label="${group.label}">${group.tabs.map(([id, t]) => html`<button role="tab" data-act="tab" data-tab="${id}" aria-selected="${id === tab}">${t}</button>`)}</div><div class="tabacts"></div></div>` : ""}${TABS[tab]()}</div></div>`;
 }
-/** Shows what belongs to the chosen provider, with the exact values to enter there. */
+/** Save and Reset, which only work when something changed. */
+function settingsState() {
+  const f = mainForm();
+  if ($(".tabacts")) swap($(".tabacts"), f ? html`<span class="error" role="alert"></span>${dirty() ? html`<button type="button" class="btn sm" data-act="reset">${icon("undo", "", 12)}Reset</button>` : ""}<button class="btn sm primary" form="${f.id}" ${dirty() ? "" : "disabled"}>${tab === "password" ? "Change password" : "Save"}</button>` : "");
+}
+/** Shows what is filled in for the house style, before it is saved. */
+function previewLook(redraw) {
+  const f = mainForm(), v = Object.fromEntries(new FormData(f)), good = /^#[0-9a-fA-F]{6}$/;
+  if ("accent" in v && !good.test(v.accent)) v.accent = L.accent;
+  if ("page" in v && v.page && !good.test(v.page)) v.page = L.page;
+  wear({ ...v, ...pics });
+  for (const w of f.querySelectorAll("[data-well]")) w.value = L[w.dataset.well] || "#fafafa";
+  if ($("#pv-page")) swap($("#pv-page"), pageShown());
+  if ($("#pv-icon")) swap($("#pv-icon"), iconShown());
+  if (redraw && $("#pv-logo")) swap($("#pv-logo"), logoShown());
+  if (redraw && $("#pv-photo")) swap($("#pv-photo"), photoShown());
+}
+/** Shows what belongs to the chosen provider. */
 function ssoFields() {
   const f = $("#sso-form");
   if (!f) return;
-  const kind = f.provider.value, base = f.public_url.value.trim().replace(/\/+$/, "") || location.origin;
-  $("#sso-more").hidden = !kind;
-  f.querySelectorAll(".other").forEach(e => { e.hidden = kind !== "oidc"; });
-  const line = (label, value) => html`<li>${label}: <code>${value}</code></li>`;
-  put($("#sso-steps"), html`${kind === "keystone" ? html`In Keystone: <b>Admin › Applications › Add › My own app</b>, protocol OpenID Connect, with these addresses. Then copy the client ID and secret to here.` : html`Register Lifeboat with your provider as a web app (authorization code with PKCE), with these addresses.`}
-    <ul>${line("Redirect URI", base + "/api/sso/callback")}${line("After signing out", base + "/")}${line("Tile address", base + "/api/sso/start")}</ul>`);
+  const other = f.provider.value === "oidc", base = f.public_url.value.trim().replace(/\/+$/, "") || location.origin;
+  f.querySelectorAll(".other").forEach(e => { e.hidden = !other; });
+  $(".ks", f).hidden = other;
+  f.querySelectorAll("[data-address]").forEach(e => { e.value = base + e.dataset.address; });
 }
-
-const asData = file => file?.size ? new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error("That file could not be read")); r.readAsDataURL(file); }) : null;
+const asData = file => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error("That file could not be read")); r.readAsDataURL(file); });
 
 // ---------- dialogs ----------
 function dialog(title, fields, button, submit, danger) {
@@ -566,13 +625,17 @@ const showRun = id => { view = "history"; filter = ""; picked.history = String(i
 // ---------- actions ----------
 const ACTIONS = {
   refresh: () => refresh(true), close: () => $("#dialog").close(),
-  logout: async () => { const { next } = await api("logout", {}); if (next) location.href = next; else showLogin(); },
+  logout: async () => { const { next } = await api("logout", {}); sessionStorage.setItem("lifeboat.out", "1"); if (next) location.href = next; else showLogin(); },
   user: () => { open = open === "user" ? "" : "user"; render(); }, tasks: () => { open = open === "tasks" ? "" : "tasks"; render(); }, menu: () => $(".shell").classList.toggle("menu-open"),
   collapse: () => { const icons = $(".shell").classList.toggle("collapsed"); try { localStorage.setItem("lifeboat.menu", icons ? "icons" : ""); } catch { /* only for this visit then */ } },
-  section: (_, b) => { section = b.dataset.section; put($(".body"), settingsPage()); },
+  tab: (_, b) => { tab = b.dataset.tab; put($(".body"), settingsPage()); },
+  reset: () => put($(".body"), settingsPage()),
+  swatch: (_, b) => { mainForm()[b.dataset.name].value = b.dataset.c; previewLook(); settingsState(); },
+  "drop-pic": (_, b) => { pics[b.dataset.pic] = ""; previewLook(true); settingsState(); },
+  "copy-value": (_, b) => { const i = b.previousElementSibling; i.select(); document.execCommand("copy"); toast("Copied"); },  // also works without https
   bell: () => { open = open === "bell" ? "" : "bell"; render.seen = mine.get("seen"); mine.set("seen", Date.now() / 1000); $("#toast").replaceChildren(); render(); },
   "clear-notices": () => { mine.set("cleared", Date.now() / 1000); notes = []; render(); },
-  "plain-look": async () => { wear(await api("look", { accent: "#0078d4", logo: "", photo: "" })); put($(".body"), settingsPage()); toast("Standard look"); },
+  "plain-look": () => { const f = mainForm(); f.title.value = f.page.value = ""; f.accent.value = "#0078d4"; pics = { logo: "", icon: "" }; previewLook(true); settingsState(); },
   theme: () => { document.documentElement.classList.add("theme-change"); setTimeout(() => document.documentElement.classList.remove("theme-change"), 320);
     const next = dark() ? "light" : "dark"; try { localStorage.setItem("lifeboat.theme", next); } catch { /* only for this visit then */ } applyTheme(next); render(); },
   quick: quickDialog, share: shareDialog, "add-cloud": cloudDialog, fetch: fetchDialog,
@@ -599,13 +662,18 @@ const ACTIONS = {
   "del-point": p => confirm("Delete restore point", `The backup of ${p.name || "VM " + p.vmid} made on ${when(p.time)} is deleted for good. This cannot be undone.`, "Delete", () => api("points/delete", { server_id: p.server_id, volid: p.volid })),
 };
 
+/** Opens the page that a button names, with its search and selection. */
+function visit(b) { view = b.dataset.view; filter = b.dataset.filter || ""; if (b.dataset.pick) picked[view] = b.dataset.pick; $(".shell").classList.remove("menu-open"); $(".body").scrollTop = 0; put($(".body"), ""); wear(saved); render(); }
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-act],[data-view],[data-key]");
   const was = open;
   if (!["user", "tasks", "bell"].includes(b?.dataset.act) && !(open === "bell" && e.target.closest(".notices") && !b) && !(open === "tasks" && e.target.closest(".tasks") && !b)) open = "";
   if (!b) { if (was !== open) render(); return; }
   if (b.tagName === "A") e.preventDefault();
-  if (b.dataset.view) { view = b.dataset.view; filter = b.dataset.filter || ""; if (b.dataset.pick) picked[view] = b.dataset.pick; $(".shell").classList.remove("menu-open"); $(".body").scrollTop = 0; put($(".body"), ""); return render(); }
+  if (view === "settings" && dirty() && (b.dataset.view || b.dataset.act === "tab")) {
+    return confirm("Discard your changes?", "What you changed on this page is not saved yet.", "Discard", async () => { wear(saved); if (b.dataset.view) visit(b); else ACTIONS.tab(null, b); });
+  }
+  if (b.dataset.view) return visit(b);
   if (b.dataset.key) { picked[view] = b.dataset.key; return render(); }
   try { await ACTIONS[b.dataset.act](current(), b); if (was && !open && S) render(); } catch (err) { toast(err.message, true); }
 });
@@ -615,28 +683,43 @@ document.addEventListener("keydown", e => {
 });
 document.addEventListener("input", e => {
   if (e.target.id === "filter") { filter = e.target.value; if (!VIEWS[view].search && filter) { view = "vms"; put($(".body"), ""); } render(); }
-  if (e.target.form?.id === "sso-form") ssoFields();
+  const f = e.target.form;
+  if (view !== "settings" || !f || f !== mainForm()) return;
+  if (e.target.dataset.well) f[e.target.dataset.well].value = e.target.value;
+  if (f.id === "sso-form") ssoFields();
+  if (f.id === "look") previewLook();
+  settingsState();
+});
+document.addEventListener("change", async e => {
+  const key = e.target.dataset?.pic, file = key && e.target.files?.[0];
+  if (!file) return;
+  const [name, , max] = PICTURES[key];
+  if (file.size > max * 1024) return toast(`The ${name} may be at most ${max < 1024 ? max + " kB" : max / 1024 + " MB"}`, true);
+  try { pics[key] = await asData(file); previewLook(true); settingsState(); } catch (err) { toast(err.message, true); }
 });
 document.addEventListener("submit", async e => {
   const id = e.target.id;
   if (!["login", "webhook", "password", "mail", "sso-form", "look", "copy-look"].includes(id)) return;
   e.preventDefault();
   const body = Object.fromEntries(new FormData(e.target));
-  if (id === "mail") body.port = +body.port || 587;
+  if (id === "mail") { body.port = +body.port || 587; body.enabled = !!body.enabled; body.when = body.always ? "always" : "problems"; delete body.always; }
+  if (id === "sso-form") { body.enabled = !!body.enabled; body.direct = !!body.direct; }
+  if (id === "look") Object.assign(body, pics);
   const go = e.submitter || $(".btn.primary", e.target), text = go.textContent;
   go.disabled = true; go.classList.add("busy");
   if (id === "login") go.textContent = "Signing in…";
   try {
-    if (id === "look") for (const k of ["logo", "photo"]) body[k] = await asData(body[k]);
-    if ($(".error", e.target)) $(".error", e.target).textContent = "";
+    const box = $(".error", e.target) || $(".tabacts .error");
+    if (box) box.textContent = "";
     const answer = await api({ "sso-form": "sso", "copy-look": "look/copy" }[id] || id, body);
-    if (id === "login") { put($("#app"), html`<div class="loading"><i></i><p>Loading your backups</p></div>`); render.view = null; await refresh(); }
-    else if (id === "look" || id === "copy-look") { wear(answer); put($(".body"), settingsPage()); toast(id === "look" ? "Saved" : "Lifeboat now looks the same"); }
+    if (id === "login") { opened = true; put($("#app"), html`<div class="loading"><i></i><p>Loading your backups</p></div>`); render.view = null; await refresh(); }
     else if (id === "password") { showLogin(); toast("Password changed"); }
-    else if (id === "sso-form") { await refresh(); put($(".body"), settingsPage()); toast(body.provider ? "Saved. Sign out to try it" : "Single sign-on is off"); }
-    else if (id === "mail") { toast(body.host ? "Saved, a test message is on its way" : "Mail reports are off"); await refresh(); }
-    else { S.webhook = body.url; toast("Saved"); }
-  } catch (err) { const box = $(".error", e.target); if (box) box.textContent = err.message; else toast(err.message, true); }
+    else {
+      if (id === "look" || id === "copy-look") saved = { ...saved, ...answer };
+      await refresh(); put($(".body"), settingsPage());
+      toast({ "copy-look": "Lifeboat now looks the same", "sso-form": body.enabled ? "Saved. Sign out to try it" : "Single sign-on is off", mail: body.enabled && body.host ? "Saved, a test message is on its way" : "Email reports are off" }[id] || "Saved");
+    }
+  } catch (err) { const box = $(".error", e.target) || (id !== "copy-look" && $(".tabacts .error")); if (box) box.textContent = err.message; else toast(err.message, true); }
   go.disabled = false; go.classList.remove("busy"); go.textContent = text;
 });
 put($("#app"), html`<div class="loading"><i></i></div>`);

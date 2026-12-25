@@ -29,8 +29,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 opener = urllib.request.build_opener(NoRedirect)
 
 
-def config():
+def saved():
     return json.loads(db.setting("sso", "null"))
+
+
+def config():
+    """The settings, but only while single sign-on is turned on."""
+    c = saved()
+    return c if c and c.get("enabled", True) else None
 
 
 def http_json(url, data=None, headers=None):

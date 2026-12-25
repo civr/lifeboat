@@ -144,7 +144,7 @@ def logout(request: Request):
 def sso_public():
     """For the sign-in page, so without a session."""
     c = sso.config()
-    return {"name": c and c["name"]}
+    return {"name": c and c["name"], "direct": bool(c and c.get("direct", True))}
 
 
 @app.get("/api/sso/start")
@@ -177,6 +177,8 @@ def sso_callback(request: Request, state: str = "", code: str = "", error: str =
 
 
 class SsoIn(BaseModel):
+    enabled: bool = True
+    direct: bool = True  # opening Lifeboat goes straight on to the provider
     provider: Literal["", "keystone", "oidc"]
     name: str = Field(default="", max_length=60)
     issuer: str = Field(default="", max_length=300)
@@ -192,10 +194,11 @@ class SsoIn(BaseModel):
 
 @app.post("/api/sso", dependencies=admin)
 def save_sso(body: SsoIn):
-    if not body.provider:
-        db.set_setting("sso", "null")
+    old = sso.saved() or {}
+    if not body.enabled or not body.provider:  # keeps the details, for when it is turned on again
+        db.set_setting("sso", json.dumps({**old, "enabled": False} if old else None))
         return {}
-    c, old = body.model_dump(), sso.config() or {}
+    c = body.model_dump()
     for key in ("name", "issuer", "public_url", "client_id", "client_secret", "group", "operator_group", "viewer_group"):
         c[key] = c[key].strip()
     c["issuer"], c["public_url"] = c["issuer"].rstrip("/"), c["public_url"].rstrip("/")
@@ -241,8 +244,8 @@ def load_jobs():
 
 
 def sso_settings():
-    c = sso.config()
-    return c and {k: v for k, v in c.items() if k != "client_secret"}
+    c = sso.saved()
+    return c and {"enabled": True, "direct": True, **{k: v for k, v in c.items() if k != "client_secret"}}
 
 
 def mail_settings():
@@ -775,6 +778,7 @@ def change_password(body: PasswordIn):
 
 
 class MailIn(BaseModel):
+    enabled: bool = True
     host: str = Field(default="", pattern=r"^[\w.-]*$", max_length=200)
     port: int = Field(default=587, ge=1, le=65535)
     security: Literal["starttls", "ssl", "none"] = "starttls"
@@ -788,10 +792,14 @@ class MailIn(BaseModel):
 @app.post("/api/mail", dependencies=admin)
 def save_mail(body: MailIn):
     """Saves only settings that work: it sends a test message first. An empty server turns mail off."""
+    old = json.loads(db.setting("mail", "null")) or {}
+    if not body.enabled:
+        db.set_setting("mail", json.dumps({**old, "enabled": False} if old else None))
+        return {}
     if not body.host:
         db.set_setting("mail", "null")
         return {}
-    settings, old = body.model_dump(), json.loads(db.setting("mail", "null")) or {}
+    settings = body.model_dump()
     if not body.password and body.username:
         # Never send the stored password to a server it was not entered for.
         if (old.get("host"), old.get("username")) != (body.host, body.username):
@@ -822,8 +830,14 @@ def save_webhook(body: WebhookIn):
 # ---------- house style ----------
 
 class LookIn(BaseModel):
-    accent: str = Field(max_length=7)
-    logo: str | None = Field(default=None, max_length=2 * 1024 ** 2)    # data: address; "" removes it, null leaves it
+    # For all of these: null leaves it as it is, "" goes back to the standard one. Pictures are data: addresses.
+    accent: str | None = Field(default=None, max_length=7)
+    page: str | None = Field(default=None, max_length=7)
+    title: str | None = Field(default=None, max_length=40)
+    claim: str | None = Field(default=None, max_length=120)
+    text: str | None = Field(default=None, max_length=300)
+    logo: str | None = Field(default=None, max_length=2 * 1024 ** 2)
+    icon: str | None = Field(default=None, max_length=1024 ** 2)
     photo: str | None = Field(default=None, max_length=12 * 1024 ** 2)
 
 
@@ -847,7 +861,9 @@ def look_picture(name: str):
 
 @app.post("/api/look", dependencies=admin)
 def save_look(body: LookIn):
-    look.save(body.accent, **{k: v if v is None else look.from_data_url(v) for k, v in (("logo", body.logo), ("photo", body.photo))})
+    given = body.model_dump()
+    look.save({k: v if v is None else look.from_data_url(v) for k, v in given.items() if k in look.LIMITS},
+              **{k: v for k, v in given.items() if k in look.PLAIN})
     return look.public()
 
 
@@ -855,6 +871,12 @@ def save_look(body: LookIn):
 def copy_look(body: CopyLook):
     look.copy(body.url)
     return look.public()
+
+
+def look_css(style):
+    """Also in app.js, for the preview. A page colour is for the light theme only."""
+    page = f"html:not(.dark){{--bg:{style['page']};--nav:{style['page']}}}" if style["page"] else ""
+    return f":root{{--primary:{style['accent']}}}{page}"
 
 
 @app.get("/{name}")
@@ -868,7 +890,7 @@ def page(name: str = "index.html"):
     if name == "index.html":  # with the house style in it, so that nothing changes colour while loading
         style = {**look.public(), "version": VERSION}
         text = re.sub(r'"((?:app|icons)\.js|style\.css|icon\.svg)"', rf'"\1?v={ASSETS}"', file.read_text())
-        return Response(text.replace("</head>", f"<style>:root{{--primary:{style['accent']}}}</style>\n</head>")
+        return Response(text.replace("</head>", f'<style id="house-style">{look_css(style)}</style>\n</head>')
                         .replace("<body>", f'<body data-look="{html.escape(json.dumps(style))}">'), media_type="text/html")
     return FileResponse(file)
 

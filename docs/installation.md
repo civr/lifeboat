@@ -36,9 +36,9 @@ Install and enable the QEMU guest agent in your VMs. Without it a restore test c
 
 ## Your own look
 
-**Settings › Appearance**: enter the address of your Bastion and choose **Copy**. Lifeboat takes over the accent, the logo and the photo behind the sign-in page. From Nimbus it takes over the logo and photo; it tries that by itself when you connect Nimbus for the first time. Copy again after you change something there.
+**Settings › Appearance › Branding**: enter the address of your Bastion and choose **Copy**. Lifeboat takes over the colours, the logo, the icon and the photo behind the sign-in page. From Nimbus it takes over the pictures; it tries that by itself when you connect Nimbus for the first time. Copy again after you change something there.
 
-If Lifeboat cannot reach the address, set the colour and upload the pictures on the same page.
+You can also set everything yourself: title, logo, icon and colours under **Branding**, and the photo, welcome title and text under **Sign-in page**. Changes show straight away, but others only see them after **Save**.
 
 ## Updating
 

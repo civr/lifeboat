@@ -509,7 +509,7 @@ class Lifeboat(unittest.TestCase):
         bastion["/api/branding"] = json.dumps({"accent": "red;}", "logoUrl": away, "backgroundUrl": ""}).encode()
         asked.clear()
         with serve(bastion):
-            self.assertEqual(self.ok("POST", "look/copy", url="https://b.example.com"), {"accent": look.ACCENT, "logo": None, "photo": None})
+            self.assertEqual(self.ok("POST", "look/copy", url="https://b.example.com"), {**look.PLAIN, "logo": None, "icon": None, "photo": None})
         self.assertNotIn(away, asked)
         with serve(nimbus):
             self.assertTrue(self.ok("POST", "look/copy", url="https://n.example.com")["logo"])
@@ -520,6 +520,15 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual(self.req("POST", "look", accent="red").status_code, 400)
         self.assertTrue(self.ok("POST", "look", accent="#112233")["logo"])  # not sent means unchanged
         self.assertIsNone(self.ok("POST", "look", accent="#112233", logo="")["logo"])
+        self.assertEqual(self.ok("POST", "look", title="Backups", claim="<b>", page="#f7f6f2")["accent"], "#112233")
+        page = self.c.get("/").text
+        self.assertIn("--bg:#f7f6f2", page)
+        self.assertNotIn("<b>", page)
+        self.assertEqual(self.req("POST", "look", page="x}").status_code, 400)
+        self.assertEqual(self.ok("POST", "look", page="", title="")["title"], "")
+        ico = "data:image/x-icon;base64," + base64.b64encode(b"\0\0\1\0rest").decode()
+        self.assertTrue(self.ok("POST", "look", icon=ico)["icon"])
+        self.assertEqual(self.req("POST", "look", photo=ico).status_code, 400)
 
     def test_sso_refuses(self):
         other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -540,8 +549,11 @@ class Lifeboat(unittest.TestCase):
         with mock.patch.object(sso, "http_json", self.provider):
             r = self.req("POST", "sso", provider="keystone", issuer="https://evil.example.com", public_url="http://testserver", client_id="lifeboat", group="admins")
             self.assertEqual(r.status_code, 422)
-            self.ok("POST", "sso", provider="")
-        self.assertIsNone(self.c.get("/api/sso").json()["name"])
+            self.assertTrue(self.c.get("/api/sso").json()["direct"])
+            self.ok("POST", "sso", provider="keystone", enabled=False)
+        self.assertEqual(self.c.get("/api/sso").json(), {"name": None, "direct": False})
+        kept = self.ok("GET", "state")["sso"]  # turned off, but not forgotten
+        self.assertEqual((kept["enabled"], kept["client_id"]), (False, "lifeboat"))
 
     def test_schedule_and_daylight_saving(self):
         ts = lambda *a: datetime(*a, tzinfo=engine.TZ).timestamp()  # noqa: E731
