@@ -34,6 +34,12 @@ Install and enable the QEMU guest agent in your VMs. Without it a restore test c
 - Save space and time with [incremental backups](incremental.md).
 - Add a [copy in the cloud](cloud.md) of your most important VMs.
 
+## Your own look
+
+**Settings › Appearance**: enter the address of your Bastion and choose **Copy**. Lifeboat takes over the accent, the logo and the photo behind the sign-in page. From Nimbus it takes over the logo and photo; it tries that by itself when you connect Nimbus for the first time. Copy again after you change something there.
+
+If Lifeboat cannot reach the address, set the colour and upload the pictures on the same page.
+
 ## Updating
 
 ```sh

@@ -1,11 +1,13 @@
 """Lifeboat: web console and API."""
 import hashlib
 import hmac
+import html
 import json
 import re
 import secrets
 import smtplib
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,6 +21,7 @@ from pydantic import BaseModel, Field, field_validator
 import cloud as clouds
 import db
 import engine
+import look
 import sso
 from pve import PVE, PVEError, nimbus
 
@@ -83,6 +86,7 @@ async def lifespan(_):
     if not db.setting("password"):
         new_password()
     engine.begin()
+    threading.Thread(target=look.from_nimbus, daemon=True).start()
     yield
 
 
@@ -331,6 +335,7 @@ def connect_nimbus(body: NimbusIn):
     db.set_setting("nimbus_url", url)
     db.set_setting("nimbus_token", token)
     engine.forget_cache()
+    threading.Thread(target=look.from_nimbus, daemon=True).start()
     return {"hosts": len(hosts)}
 
 
@@ -767,12 +772,57 @@ def save_webhook(body: WebhookIn):
     return {}
 
 
+# ---------- house style ----------
+
+class LookIn(BaseModel):
+    accent: str = Field(max_length=7)
+    logo: str | None = Field(default=None, max_length=2 * 1024 ** 2)    # data: address; "" removes it, null leaves it
+    photo: str | None = Field(default=None, max_length=12 * 1024 ** 2)
+
+
+class CopyLook(BaseModel):
+    url: str = Field(max_length=300)
+
+
+@app.get("/api/look")
+def get_look():
+    """For the sign-in page, so without a session, like the pictures."""
+    return look.public()
+
+
+@app.get("/api/look/{name}")
+def look_picture(name: str):
+    found = look.picture(name) if name in look.LIMITS else None
+    if not found:
+        raise HTTPException(404)
+    return Response(found[0], media_type=found[1])
+
+
+@app.post("/api/look", dependencies=admin)
+def save_look(body: LookIn):
+    look.save(body.accent, **{k: v if v is None else look.from_data_url(v) for k, v in (("logo", body.logo), ("photo", body.photo))})
+    return look.public()
+
+
+@app.post("/api/look/copy", dependencies=admin)
+def copy_look(body: CopyLook):
+    look.copy(body.url)
+    return look.public()
+
+
 @app.get("/{name}")
 @app.get("/")
 def page(name: str = "index.html"):
     if name not in ("index.html", "app.js", "icons.js", "style.css", "icon.svg"):
         raise HTTPException(404)
-    return FileResponse(Path(__file__).parent / "static" / name)
+    file = Path(__file__).parent / "static" / name
+    if name == "icon.svg":
+        return Response(file.read_text().replace(look.ACCENT, look.get()["accent"]), media_type="image/svg+xml")
+    if name == "index.html":  # with the house style in it, so that nothing changes colour while loading
+        style = look.public()
+        return Response(file.read_text().replace("</head>", f"<style>:root{{--primary:{style['accent']}}}</style>\n</head>")
+                        .replace("<body>", f'<body data-look="{html.escape(json.dumps(style))}">'), media_type="text/html")
+    return FileResponse(file)
 
 
 if __name__ == "__main__":

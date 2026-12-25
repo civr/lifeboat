@@ -1,4 +1,5 @@
 """Run with: python -m unittest test_lifeboat"""
+import base64
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import app as web  # noqa: E402
 import cloud  # noqa: E402
 import db  # noqa: E402
 import engine  # noqa: E402
+import look  # noqa: E402
 import sso  # noqa: E402
 import jwt  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
@@ -436,7 +438,7 @@ class Lifeboat(unittest.TestCase):
         reads = {("GET", "/api/state"), ("GET", "/api/runs/{run_id}"), ("POST", "/api/logout")}
         operates = {("POST", p) for p in ("/api/runs/{run_id}/stop", "/api/clouds/{cloud_id}/sync", "/api/clouds/fetch", "/api/jobs/{job_id}/run",
                     "/api/vms/backup", "/api/points/restore", "/api/points/test", "/api/points/protect")} | {("GET", "/api/servers/{server_id}/nextid")}
-        public = {("POST", "/api/login"), ("GET", "/api/sso"), ("GET", "/api/sso/start"), ("GET", "/api/sso/callback")}
+        public = {("POST", "/api/login"), ("GET", "/api/sso"), ("GET", "/api/sso/start"), ("GET", "/api/sso/callback"), ("GET", "/api/look"), ("GET", "/api/look/{name}")}
         every = {(m, r.path) for r in web.app.routes if r.path.startswith("/api/") for m in r.methods if m != "HEAD"} - public
         # Every endpoint, so that a new one is only open to others when it is listed here.
         for groups, role, may in ((["family"], "viewer", reads), (["family", "operators"], "operator", reads | operates)):
@@ -453,6 +455,42 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual(self.wait(self.ok("POST", f"jobs/{job}/run")["run"])["status"], "ok")
         self.assertEqual(self.sso(groups=["family", "admins"]), "/")
         self.ok("POST", "points/protect", **point, on=False)
+
+    def test_house_style(self):
+        png, svg = b"\x89PNG\r\n\x1a\n" + b"x" * 50, b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+        away = "https://elsewhere.example.com/x.png"
+        bastion = {"/api/branding": json.dumps({"accent": "#57990d", "logoUrl": "/logo", "backgroundUrl": "https://b.example.com/photo"}).encode(),
+                   "/logo": svg, "/photo": png}
+        nimbus = {"/api/settings/public": json.dumps({"org_name": "HQ", "logo_base64": "data:image/png;base64," + base64.b64encode(png).decode()}).encode()}
+        asked = []
+
+        def serve(pages):
+            def download(url, limit):
+                asked.append(url)
+                return pages.get(urlsplit(url).path)
+            return mock.patch.object(look, "download", download)
+        with serve(bastion):
+            style = self.ok("POST", "look/copy", url="https://b.example.com/?choose")
+        self.assertEqual(style["accent"], "#57990d")
+        self.c.cookies.clear()  # the sign-in page shows it, so nobody has to be signed in
+        self.assertEqual((self.c.get(style["logo"]).content, self.c.get(style["photo"]).headers["content-type"]), (svg, "image/png"))
+        self.assertIn("--primary:#57990d", self.c.get("/").text)
+        self.assertIn("#57990d", self.c.get("/icon.svg").text)
+        self.ok("POST", "login", password="test-password")
+        bastion["/api/branding"] = json.dumps({"accent": "red;}", "logoUrl": away, "backgroundUrl": ""}).encode()
+        asked.clear()
+        with serve(bastion):
+            self.assertEqual(self.ok("POST", "look/copy", url="https://b.example.com"), {"accent": look.ACCENT, "logo": None, "photo": None})
+        self.assertNotIn(away, asked)
+        with serve(nimbus):
+            self.assertTrue(self.ok("POST", "look/copy", url="https://n.example.com")["logo"])
+        with serve({}):
+            self.assertIn("no Bastion", self.req("POST", "look/copy", url="https://x.example.com").json()["detail"])
+        bad = "data:image/png;base64," + base64.b64encode(b"<html>").decode()
+        self.assertEqual(self.req("POST", "look", accent="#112233", logo=bad).status_code, 400)
+        self.assertEqual(self.req("POST", "look", accent="red").status_code, 400)
+        self.assertTrue(self.ok("POST", "look", accent="#112233")["logo"])  # not sent means unchanged
+        self.assertIsNone(self.ok("POST", "look", accent="#112233", logo="")["logo"])
 
     def test_sso_refuses(self):
         other = rsa.generate_private_key(public_exponent=65537, key_size=2048)

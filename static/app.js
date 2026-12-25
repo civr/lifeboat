@@ -8,9 +8,12 @@ const esc = v => v instanceof Safe ? v.s : Array.isArray(v) ? v.map(esc).join(""
   : v === null || v === undefined || v === false ? "" : String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const html = (parts, ...values) => new Safe(parts.reduce((out, p, i) => out + esc(values[i - 1]) + p));
 const put = (el, content) => { el.innerHTML = esc(content); };
+/** Like put, but leaves the element alone when nothing changed, so that its animations do not start again. */
+const swap = (el, content) => { const now = esc(content); if (el.now !== now) { el.now = now; el.innerHTML = now; } };
 
 // Light or dark: a choice per browser, else what the system uses.
 const dark = () => document.documentElement.classList.contains("dark");
+let L = JSON.parse(document.body.dataset.look || "{}");  // the house style, which the server puts in the page
 const applyTheme = t => document.documentElement.classList.toggle("dark", t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
 try { applyTheme(localStorage.getItem("lifeboat.theme")); } catch { applyTheme(); }
 
@@ -27,10 +30,35 @@ async function api(path, body, method) {
   throw new Error(Array.isArray(d) ? d.map(e => `${e.loc.at(-1)}: ${e.msg}`).join("; ") : d || `Error ${res.status}`);
 }
 
-function toast(text, bad) {
-  const t = $("#toast");
-  t.textContent = text; t.className = bad ? "bad" : "";
-  clearTimeout(toast.t); toast.t = setTimeout(() => { t.textContent = ""; }, bad ? 9000 : 4000);
+// ---------- notifications ----------
+const NOTICE = { ok: "ok", info: "info", warning: "warning", failed: "failed" };
+let notes = [];  // what went wrong during this visit; finished runs come from the server
+const mine = { get: k => { try { return +localStorage.getItem("lifeboat." + k) || 0; } catch { return 0; } },
+  set: (k, v) => { try { localStorage.setItem("lifeboat." + k, v); } catch { /* only for this visit then */ } } };
+if (!mine.get("seen")) mine.set("seen", Date.now() / 1000);
+
+/** A note in the corner. kind: ok, info, warning or failed (true also means failed). */
+function toast(text, kind = "ok", title = "") {
+  if (kind === true) { kind = "failed"; notes = [{ at: Date.now() / 1000, kind, title, text }, ...notes].slice(0, 20); }
+  const t = document.createElement("div");
+  t.className = `toast ${kind}`; t.setAttribute("role", kind === "failed" ? "alert" : "status");
+  put(t, html`${icon(NOTICE[kind], kind)}<span>${title ? html`<b>${title}</b>` : ""}<span>${text}</span></span>`);
+  $("#toast").append(t);
+  while ($("#toast").children.length > 4) $("#toast").firstChild.remove();
+  setTimeout(() => { t.classList.add("leaving"); setTimeout(() => t.remove(), 200); }, { ok: 2600, info: 4000, warning: 7000, failed: 9000 }[kind]);
+}
+const runText = r => `${KINDS[r.kind]} ${{ ok: "finished", warning: "finished with warnings", failed: "failed" }[r.status]}`;
+/** Under the bell: finished runs and errors, newest first. */
+const notices = () => [...S.runs.filter(r => r.finished && r.status !== "cancelled").map(r => ({ at: r.finished, kind: r.status, title: r.title, text: `${runText(r)}, ${took(r)}`, run: r.id })), ...notes]
+  .filter(n => n.at > mine.get("cleared")).sort((a, b) => b.at - a.at).slice(0, 30);
+const ago = t => { const s = Date.now() / 1000 - t; return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : when(t); };
+/** Says what changed since the last look at the server. */
+function tell(before) {
+  if (!before) return;
+  for (const r of S.runs) if (r.finished && r.status !== "cancelled" && before.runs.some(x => x.id === r.id ? !x.finished : false) || r.finished && r.status !== "cancelled" && r.id > (before.runs[0]?.id || 0))
+    toast(`${runText(r)}, ${took(r)}`, r.status, r.title);
+  if (S.nimbus.problem && !before.nimbus.problem) toast(S.nimbus.problem, "failed", "No connection to Nimbus");
+  if (!S.nimbus.problem && before.nimbus.problem) toast("Lifeboat can reach Nimbus again", "ok");
 }
 
 // ---------- formatting ----------
@@ -216,7 +244,7 @@ function render() {
   if (!S) return;
   if (!$(".shell")) {
     put($("#app"), html`<div class="shell"><header class="topbar"><button class="topbar-btn burger" data-act="menu" aria-label="Menu">${icon("menu", "", 18)}</button>
-        <a class="brand" href="#" data-view="overview">${mark(36)}<span>Lifeboat</span></a><div class="page-title"></div>
+        <a class="brand" href="#" data-view="overview">${brandName(36)}</a><div class="page-title"></div>
         <label class="topbar-search">${icon("search")}<input id="filter" type="search" placeholder="Search…" aria-label="Search" autocomplete="off"><kbd>Ctrl K</kbd></label><div class="tools"></div></header>
       <aside class="aside"><nav aria-label="Primary"></nav><button class="nav-foot" data-act="collapse">${icon("left", "", 12)}<span>Collapse</span></button></aside>
       <main class="main"><div class="pagehead"></div><div class="body"></div><section class="detail" hidden aria-label="Details"></section></main>
@@ -227,19 +255,28 @@ function render() {
   document.title = `Lifeboat - ${name(v)}`;
   $(".page-title").textContent = name(v);
   if ($("#filter").value !== filter) $("#filter").value = filter;
-  put($(".aside nav"), NAV.map(([group, keys]) => html`<div class="nav-cat">${group ? html`<div class="nav-group">${group}</div>` : ""}${keys.filter(k => k !== "settings" || isAdmin()).map(k =>
+  swap($(".aside nav"), NAV.map(([group, keys]) => html`<div class="nav-cat">${group ? html`<div class="nav-group">${group}</div>` : ""}${keys.filter(k => k !== "settings" || isAdmin()).map(k =>
     html`<button class="nav-link" data-view="${k}" title="${name(VIEWS[k])}" ${k === view ? new Safe('aria-current="page"') : ""}>${icon(k)}<span>${name(VIEWS[k])}</span></button>`)}</div>`));
-  put($(".tools"), html`<button class="topbar-btn" data-act="theme" aria-label="Switch to ${dark() ? "light" : "dark"} mode" title="${dark() ? "Light" : "Dark"} mode">${SUN_MOON()}</button>
+  const list = notices(), fresh = list.filter(n => n.at > mine.get("seen")).length, still = open && open === render.open ? "still" : "";
+  render.open = open;
+  swap($(".tools"), html`<button class="topbar-btn bell" data-act="bell" aria-haspopup="dialog" aria-expanded="${open === "bell"}" aria-label="${fresh ? `Notifications, ${fresh} new` : "Notifications"}" title="Notifications">${icon("bell", "", 20)}${fresh ? html`<span class="count">${fresh > 9 ? "9+" : fresh}</span>` : ""}</button>
+    ${open === "bell" ? html`<div class="notices ${still}" role="dialog" aria-label="Notifications"><header><b>Notifications</b>${list.length ? html`<button class="link" data-act="clear-notices">Clear all</button>` : ""}</header>${list.length ? html`<ul>${list.map(n =>
+      html`<li><button class="${n.at > render.seen ? "new" : ""}" ${n.run ? new Safe(`data-view="history" data-pick="${+n.run}"`) : ""}><span class="dot">${icon(NOTICE[n.kind], n.kind)}</span><span>${n.title ? html`<b>${n.title}</b>` : ""}<span>${n.text}</span><time>${ago(n.at)}</time></span></button></li>`)}</ul>` : html`<div class="none">${icon("bell", "", 24)}<p>Nothing new.</p></div>`}</div>` : ""}
+    <button class="topbar-btn" data-act="theme" aria-label="Switch to ${dark() ? "light" : "dark"} mode" title="${dark() ? "Light" : "Dark"} mode">${SUN_MOON()}</button>
     <button class="topbar-menu" data-act="user" aria-haspopup="menu" aria-expanded="${open === "user"}"><span class="avatar" aria-hidden="true">${initials(S.user.name)}</span><span class="who"><b>${S.user.name}</b><small>${ROLE[S.user.role]}</small></span>${icon("down", "", 12)}</button>
-    ${open === "user" ? html`<div class="menu" role="menu">${isAdmin() ? html`<button role="menuitem" data-view="settings">${icon("settings", "", 14)}Settings</button><hr>` : ""}<button role="menuitem" class="red" data-act="logout">${icon("out", "", 14)}Sign out</button></div>` : ""}`);
+    ${open === "user" ? html`<div class="menu ${still}" role="menu">${isAdmin() ? html`<button role="menuitem" data-view="settings">${icon("settings", "", 14)}Settings</button><hr>` : ""}<button role="menuitem" class="red" data-act="logout">${icon("out", "", 14)}Sign out</button></div>` : ""}`);
   const running = S.runs.filter(active).length, day = Date.now() / 1000 - 86400, failed = S.runs.filter(r => r.status === "failed" && r.finished > day).length;
-  put($(".app-footer"), html`<button data-act="tasks" aria-expanded="${open === "tasks"}"><b>Recent tasks</b><span>Running: <i class="${running ? "run" : ""}">${running}</i></span><span>Error: <i class="${failed ? "bad" : ""}">${failed}</i></span>${icon("down", "", 12)}</button>`);
+  swap($(".app-footer"), html`<button data-act="tasks" aria-expanded="${open === "tasks"}"><b>Recent tasks</b><span>Running: <i class="${running ? "run" : ""}">${running}</i></span><span>Error: <i class="${failed ? "bad" : ""}">${failed}</i></span>${icon("down", "", 12)}</button><small>Powered by Willems Consultancy</small>`);
   const tasks = $(".tasks");
   tasks.hidden = open !== "tasks";
   if (!tasks.hidden) put(tasks, html`<h2>Recent tasks</h2>${S.runs.length ? html`<table><thead><tr><th>Task<th>Type<th>Started<th>Duration<th>Status</tr></thead><tbody>${S.runs.slice(0, 20).map(r =>
     html`<tr class="pick" data-view="history" data-pick="${r.id}"><td>${r.title}<td>${KINDS[r.kind]}<td class="time">${when(r.started || r.queued)}<td>${took(r)}<td>${tag(STATUS, r.status)}</tr>`)}</tbody></table>` : html`<p class="quiet">Nothing has run yet.</p>`}`);
 
-  put($(".pagehead"), html`<h1>${v.title}</h1><p>${v.sub?.()}</p><div class="acts">${v.actions(sel).filter(a => may(a[0], sel)).filter(a => a[2] || a[3] !== "primary" || !v.list().length || sel).map(([act, text, on, cls]) =>
+  if (render.view !== view) {  // a page that opens moves in; one that is only refreshed stays still
+    render.view = view; $(".main").classList.remove("arrive"); void $(".main").offsetWidth; $(".main").classList.add("arrive");
+    clearTimeout(render.t); render.t = setTimeout(() => $(".main")?.classList.remove("arrive"), 900);
+  }
+  swap($(".pagehead"), html`<h1>${v.title}</h1><p>${v.sub?.()}</p><div class="acts">${v.actions(sel).filter(a => may(a[0], sel)).filter(a => a[2] || a[3] !== "primary" || !v.list().length || sel).map(([act, text, on, cls]) =>
     html`<button class="btn sm ${cls}" data-act="${act}" ${on ? "" : new Safe("disabled")}>${act.startsWith("add") || act.startsWith("new") ? icon("plus", "", 13) : ""}${text}</button>`)}${v.head ? html`<button class="btn sm icon" data-act="refresh" aria-label="Refresh" title="Refresh">${icon("refresh", "", 14)}</button>` : ""}</div>`);
 
   if (view === "settings") { if (!$(".settings")) put($(".body"), settingsPage()); $(".detail").hidden = true; return; }
@@ -264,7 +301,9 @@ function render() {
 async function refresh(fresh) {
   clearTimeout(timer);
   try {
+    const before = S;
     S = await api("state" + (fresh ? "?fresh=true" : ""));
+    tell(before);
     if (runInfo) runInfo = await api("runs/" + runInfo.id).catch(() => null);
     render();
   } catch (e) { if (S) toast(e.message, true); if (!S) return; }
@@ -272,6 +311,22 @@ async function refresh(fresh) {
 }
 
 const mark = px => html`<img class="mark" src="icon.svg" alt="" width="${px}" height="${px}">`;
+/** The logo of the house style, or else Lifeboat's own mark. A wide logo carries the name itself. */
+const brandName = px => L.logo ? html`<span class="logo"><img src="${L.logo}" alt="" data-logo></span><span>Lifeboat</span>` : html`${mark(px)}<span>Lifeboat</span>`;
+/** As Bastion does: is the logo wide, and is it all white or all dark? Then the style sheet can keep it visible. */
+document.addEventListener("load", e => {
+  const img = e.target;
+  if (!img.dataset || !("logo" in img.dataset)) return;
+  const w = 48, h = Math.max(1, Math.round(48 * img.naturalHeight / Math.max(1, img.naturalWidth))), c = Object.assign(document.createElement("canvas"), { width: w, height: h }), x = c.getContext("2d");
+  x.drawImage(img, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data;
+  let sum = 0, n = 0, colour = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3] >= 128) { n++; sum += .2126 * d[i] + .7152 * d[i + 1] + .0722 * d[i + 2]; colour += Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > 60; }
+  const tone = !n || n > w * h * .9 || colour > n * .15 ? "" : sum / n > 220 ? "white" : sum / n < 40 ? "dark" : "";
+  img.parentElement.className = `logo ${img.naturalWidth > img.naturalHeight * 2 ? "wide" : ""} ${tone}`;
+}, true);
+function wear(look) { L = look; document.documentElement.style.setProperty("--primary", L.accent); if ($(".brand")) put($(".brand"), brandName(36)); $("link[rel=icon]").href = "icon.svg?v=" + L.accent.slice(1); }
+
 const initials = n => { const p = n.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return (p.length > 1 ? p[0][0] + p[1][0] : (p[0] || "?").slice(0, 2)).toUpperCase(); };
 const SUN_MOON = () => new Safe(`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${dark()
   ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>' : '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'}</svg>`);
@@ -280,16 +335,34 @@ function showLogin() {
   clearTimeout(timer); S = null; $("#dialog").close();
   const error = new URLSearchParams(location.search).get("error");
   if (error) history.replaceState(null, "", "/");
-  put($("#app"), html`<div class="auth"><main><div class="auth-form"><div class="auth-mark">${mark(32)}<span>Lifeboat</span></div><h1>Sign in</h1><p class="to">to Lifeboat</p>
-    <div id="sso"></div><form id="login"><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required autofocus>
-    <small>The first password is in the log: docker compose logs lifeboat</small></label>
-    <div class="error" role="alert">${error}</div><button class="btn primary">Sign in</button></form></div></main><aside class="auth-brand" aria-hidden="true"><p>Lifeboat</p></aside></div>`);
-  api("sso").then(({ name }) => { if (name && $("#sso")) put($("#sso"), html`<a class="btn" href="/api/sso/start">${icon("key", "", 14)}Sign in with ${name}</a><div class="or"><span>or</span></div>`); }).catch(() => {});
+  notes = [];
+  put($("#app"), html`<main class="signin" ${L.photo ? new Safe(`style="background-image:url('${esc(L.photo)}')"`) : ""}><div class="signin-box">
+    <section class="intro"><div class="signin-brand">${brandName(28)}</div><h1>Welcome to Lifeboat</h1><p>Here you back up your virtual machines and get them back when something breaks. Sign in to see how they are doing.</p></section>
+    <section class="signin-panel"></section></div><span class="powered">Powered by Willems Consultancy</span></main>`);
+  api("sso").catch(() => ({})).then(({ name }) => {
+    const panel = $(".signin-panel");
+    if (!panel) return;
+    const go = html`<span class="go" aria-hidden="true">${icon("right", "", 14)}</span>`, note = error ? html`<div class="error" role="alert">${error}</div>` : "";
+    const form = () => { put(panel, html`<div class="signin-card"><h2>Sign in</h2><form id="login">${name ? "" : note}<div class="error" role="alert"></div>
+      <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required><small>The first password is in the log: docker compose logs lifeboat</small></label>
+      <div class="signin-acts">${name ? html`<button type="button" class="btn" data-back>Back</button>` : ""}<button class="btn primary">Sign in</button></div></form></div>`);
+      $("[name=password]").focus(); if (name) $("[data-back]").onclick = choose; };
+    const choose = () => { put(panel, html`<div class="signin-card"><h2>Sign in</h2>${note}<ul class="ways">
+      <li><button data-form>${icon("user", "", 20)}<span>Sign in with the Lifeboat password</span>${go}</button></li>
+      <li><a href="/api/sso/start">${icon("key", "", 20)}<span>Sign in with ${name}</span>${go}</a></li></ul></div>`); $("[data-form]").onclick = form; };
+    if (name) choose(); else form();
+  });
 }
 
 let section = "signin";
-const SECTIONS = { signin: ["key", "Single sign-on"], password: ["lock", "Password"], mail: ["envelope", "Mail report"], webhook: ["refresh", "Webhook"], nimbus: ["servers", "Nimbus"] };
+const SECTIONS = { look: ["look", "Appearance"], signin: ["key", "Single sign-on"], password: ["lock", "Password"], mail: ["envelope", "Mail report"], webhook: ["refresh", "Webhook"], nimbus: ["servers", "Nimbus"] };
 const FORMS = {
+  look: () => html`<form id="copy-look"><h2>Appearance</h2><p class="lead">Take over the accent, logo and sign-in photo of your Bastion or Nimbus, so that Lifeboat looks the same. Copy again after you change it there.</p>
+    <div class="row withbtn">${field("Address of Bastion or Nimbus", "url", "", "", 'type="url" required placeholder="https://bastion.example.com"')}<button class="btn primary">Copy</button></div><div class="error" role="alert"></div></form>
+    <form id="look"><h2>Or set it yourself</h2><div class="row"><label class="field"><span>Accent</span><input type="color" name="accent" value="${L.accent}"></label>
+      <label class="field"><span>Logo</span><input type="file" name="logo" accept="image/png,image/jpeg,image/webp,image/svg+xml"><small>${L.logo ? "In use. Choose a file to replace it." : "PNG, SVG, JPEG or WebP, up to 1 MB."}</small></label>
+      <label class="field"><span>Photo behind the sign-in page</span><input type="file" name="photo" accept="image/png,image/jpeg,image/webp"><small>${L.photo ? "In use. Choose a file to replace it." : "JPEG, PNG or WebP, up to 8 MB."}</small></label></div>
+    <div class="error" role="alert"></div><button class="btn primary">Save</button> <button type="button" class="btn" data-act="plain-look">Back to standard</button></form>`,
   signin: () => { const c = S.sso || {}, here = location.origin; return html`<form id="sso-form"><h2>Single sign-on</h2><p class="lead">Sign in with Keystone or another OpenID Connect provider. The Lifeboat password keeps working, so that you can get in when the provider itself is down.</p>
     <div class="row">${select("Provider", "provider", [["", "Off"], ["keystone", "Keystone"], ["oidc", "Another OpenID Connect provider"]], c.provider || "")}
       ${[["Name on the button", "name", c.provider === "oidc" ? c.name : ""], ["Claim with the groups", "claim", c.claim || "groups"], ["Scopes", "scope", c.scope || "openid profile email"]].map(f => html`<div class="other">${field(...f)}</div>`)}</div>
@@ -325,6 +398,8 @@ function ssoFields() {
     <ul>${line("Redirect URI", base + "/api/sso/callback")}${line("After signing out", base + "/")}${line("Tile address", base + "/api/sso/start")}</ul>`);
 }
 
+const asData = file => file?.size ? new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error("That file could not be read")); r.readAsDataURL(file); }) : null;
+
 // ---------- dialogs ----------
 function dialog(title, fields, button, submit, danger) {
   const d = $("#dialog");
@@ -333,10 +408,10 @@ function dialog(title, fields, button, submit, danger) {
     <footer><button type="button" class="btn" data-act="close">Cancel</button><button class="btn ${danger ? "danger" : "primary"}">${button}</button></footer></form>`);
   $("form", d).onsubmit = async e => {
     e.preventDefault();
-    const go = e.submitter || $("footer .btn:last-child", d); go.disabled = true; $(".error", d).textContent = "";
+    const go = e.submitter || $("footer .btn:last-child", d); go.disabled = true; go.classList.add("busy"); $(".error", d).textContent = "";
     try { if (await submit(new FormData(e.target), e.target) !== false) { d.close(); await refresh(true); } }
     catch (err) { $(".error", d).textContent = err.message; $(".error", d).scrollIntoView({ block: "nearest" }); }
-    go.disabled = false;
+    go.disabled = false; go.classList.remove("busy");
   };
   if (!d.open) d.showModal();
 }
@@ -491,7 +566,11 @@ const ACTIONS = {
   user: () => { open = open === "user" ? "" : "user"; render(); }, tasks: () => { open = open === "tasks" ? "" : "tasks"; render(); }, menu: () => $(".shell").classList.toggle("menu-open"),
   collapse: () => { const icons = $(".shell").classList.toggle("collapsed"); try { localStorage.setItem("lifeboat.menu", icons ? "icons" : ""); } catch { /* only for this visit then */ } },
   section: (_, b) => { section = b.dataset.section; put($(".body"), settingsPage()); },
-  theme: () => { const next = dark() ? "light" : "dark"; try { localStorage.setItem("lifeboat.theme", next); } catch { /* only for this visit then */ } applyTheme(next); render(); },
+  bell: () => { open = open === "bell" ? "" : "bell"; render.seen = mine.get("seen"); mine.set("seen", Date.now() / 1000); $("#toast").replaceChildren(); render(); },
+  "clear-notices": () => { mine.set("cleared", Date.now() / 1000); notes = []; render(); },
+  "plain-look": async () => { wear(await api("look", { accent: "#0078d4", logo: "", photo: "" })); put($(".body"), settingsPage()); toast("Standard look"); },
+  theme: () => { document.documentElement.classList.add("theme-change"); setTimeout(() => document.documentElement.classList.remove("theme-change"), 320);
+    const next = dark() ? "light" : "dark"; try { localStorage.setItem("lifeboat.theme", next); } catch { /* only for this visit then */ } applyTheme(next); render(); },
   quick: quickDialog, share: shareDialog, "add-cloud": cloudDialog, fetch: fetchDialog,
   protect: async p => { await api("points/protect", { server_id: p.server_id, volid: p.volid, on: !p.protected }); toast(p.protected ? "Protection removed" : "Protected against clean-up and deletion"); await refresh(true); },
   "sync-cloud": async c => { toast("Checking"); await api(`clouds/${c.id}/sync`, {}); toast("Contents checked"); await refresh(); },
@@ -504,7 +583,7 @@ const ACTIONS = {
   "add-storage": () => S.servers.length ? storageDialog() : toast("Nimbus has no active Proxmox hosts yet", true),
   "del-storage": s => confirm("Disconnect storage", `${s.storage} is disconnected from Proxmox on ${s.server}. The files on it stay.`, "Disconnect", () => api(`storages/${s.server_id}/${encodeURIComponent(s.storage)}`, null, "DELETE")),
   "new-job": s => jobDialog(null, view === "vms" ? s : null), "edit-job": j => jobDialog(j),
-  "run-job": async j => { await api(`jobs/${j.id}/run`, {}); await refresh(); },
+  "run-job": async j => { await api(`jobs/${j.id}/run`, {}); toast("The backup has started", "info", j.name); await refresh(); },
   "toggle-job": async j => { const { id, last, next_run, storage_ref, ...body } = j; await api("jobs/" + id, { ...body, enabled: !j.enabled }, "PUT"); await refresh(); },
   "del-job": j => confirm("Delete job", `${j.name} stops running. Backups it already made stay.`, "Delete", () => api("jobs/" + j.id, null, "DELETE")),
   "stop-run": async x => { await api(`runs/${view === "jobs" ? x.last.id : x.id}/stop`, {}); toast("Stopping"); },
@@ -519,7 +598,7 @@ const ACTIONS = {
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-act],[data-view],[data-key]");
   const was = open;
-  if (!["user", "tasks"].includes(b?.dataset.act) && !(open === "tasks" && e.target.closest(".tasks") && !b)) open = "";
+  if (!["user", "tasks", "bell"].includes(b?.dataset.act) && !(open === "bell" && e.target.closest(".notices") && !b) && !(open === "tasks" && e.target.closest(".tasks") && !b)) open = "";
   if (!b) { if (was !== open) render(); return; }
   if (b.tagName === "A") e.preventDefault();
   if (b.dataset.view) { view = b.dataset.view; filter = b.dataset.filter || ""; if (b.dataset.pick) picked[view] = b.dataset.pick; $(".shell").classList.remove("menu-open"); $(".body").scrollTop = 0; put($(".body"), ""); return render(); }
@@ -536,18 +615,25 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("submit", async e => {
   const id = e.target.id;
-  if (!["login", "webhook", "password", "mail", "sso-form"].includes(id)) return;
+  if (!["login", "webhook", "password", "mail", "sso-form", "look", "copy-look"].includes(id)) return;
   e.preventDefault();
   const body = Object.fromEntries(new FormData(e.target));
   if (id === "mail") body.port = +body.port || 587;
+  const go = e.submitter || $(".btn.primary", e.target), text = go.textContent;
+  go.disabled = true; go.classList.add("busy");
+  if (id === "login") go.textContent = "Signing in…";
   try {
+    if (id === "look") for (const k of ["logo", "photo"]) body[k] = await asData(body[k]);
     if ($(".error", e.target)) $(".error", e.target).textContent = "";
-    await api(id === "sso-form" ? "sso" : id, body);
-    if (id === "login") { put($("#app"), html`<div class="empty">Loading servers</div>`); await refresh(); }
+    const answer = await api({ "sso-form": "sso", "copy-look": "look/copy" }[id] || id, body);
+    if (id === "login") { put($("#app"), html`<div class="loading"><i></i><p>Loading your backups</p></div>`); render.view = null; await refresh(); }
+    else if (id === "look" || id === "copy-look") { wear(answer); put($(".body"), settingsPage()); toast(id === "look" ? "Saved" : "Lifeboat now looks the same"); }
     else if (id === "password") { showLogin(); toast("Password changed"); }
     else if (id === "sso-form") { await refresh(); put($(".body"), settingsPage()); toast(body.provider ? "Saved. Sign out to try it" : "Single sign-on is off"); }
     else if (id === "mail") { toast(body.host ? "Saved, a test message is on its way" : "Mail reports are off"); await refresh(); }
     else { S.webhook = body.url; toast("Saved"); }
   } catch (err) { const box = $(".error", e.target); if (box) box.textContent = err.message; else toast(err.message, true); }
+  go.disabled = false; go.classList.remove("busy"); go.textContent = text;
 });
+put($("#app"), html`<div class="loading"><i></i></div>`);
 refresh();

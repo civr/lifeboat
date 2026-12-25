@@ -12,7 +12,8 @@ Backup console for Proxmox VE, in one small Docker container. It works through *
 - **Quick backup** of one VM, and restore points that no clean-up may touch
 - **Reports** by mail, and a webhook for Home Assistant
 - **Sign in with Keystone** or another OpenID Connect provider, with roles for administrators, operators and viewers
-- Light and dark, in exactly the look of Nimbus and Bastion
+- **Notifications** in the corner and under the bell when a run finishes
+- The same look as Bastion, Nimbus and Keystone, and it [takes over your own accent, logo and photo](docs/installation.md#your-own-look)
 
 Not in Lifeboat: restoring single files. See [How it works](docs/how-it-works.md).
 
