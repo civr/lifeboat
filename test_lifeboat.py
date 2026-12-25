@@ -1,6 +1,7 @@
 """Run with: python -m unittest test_lifeboat"""
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -367,7 +368,7 @@ class Lifeboat(unittest.TestCase):
     def sso(self, **claims):
         """A whole sign-in. Returns where the browser ends."""
         settings = dict(provider="keystone", issuer=self.ISSUER, public_url="http://testserver", client_id="lifeboat",
-                        client_secret="hush", group="admins")
+                        client_secret="hush", group="admins", operator_group="operators", viewer_group="family")
         with mock.patch.object(sso, "http_json", self.provider):
             self.ok("POST", "login", password="test-password")
             self.ok("POST", "sso", **settings)
@@ -388,7 +389,7 @@ class Lifeboat(unittest.TestCase):
 
     def test_sso(self):
         self.assertEqual(self.sso(), "/")
-        self.assertEqual(self.ok("GET", "state")["user"], {"name": "Thijs", "sso": True})
+        self.assertEqual(self.ok("GET", "state")["user"], {"name": "Thijs", "sso": True, "role": "admin"})
         self.assertIn("code_verifier", self.token_request[0])
         with mock.patch.object(sso, "http_json", self.provider):
             again = self.c.get("/api/sso/callback", params={"state": self.state, "code": "c"}, follow_redirects=False)
@@ -397,10 +398,36 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual(self.req("GET", "state").status_code, 401)
         self.ok("POST", "login", password="test-password")  # the password keeps working
 
+    def test_roles(self):
+        volid = self.pve.add_backup(101, "nas-backup")
+        job = self.ok("POST", "jobs", **self.job(vmids=[100]))["id"]
+        self.ok("POST", "webhook", url="https://hook.example.com/s3cret")
+        point = dict(server_id=self.sid, volid=volid)
+        reads = {("GET", "/api/state"), ("GET", "/api/runs/{run_id}"), ("POST", "/api/logout")}
+        operates = {("POST", p) for p in ("/api/runs/{run_id}/stop", "/api/clouds/{cloud_id}/sync", "/api/clouds/fetch", "/api/jobs/{job_id}/run",
+                    "/api/vms/backup", "/api/points/restore", "/api/points/test", "/api/points/protect")} | {("GET", "/api/servers/{server_id}/nextid")}
+        public = {("POST", "/api/login"), ("GET", "/api/sso"), ("GET", "/api/sso/start"), ("GET", "/api/sso/callback")}
+        every = {(m, r.path) for r in web.app.routes if r.path.startswith("/api/") for m in r.methods if m != "HEAD"} - public
+        # Every endpoint, so that a new one is only open to others when it is listed here.
+        for groups, role, may in ((["family"], "viewer", reads), (["family", "operators"], "operator", reads | operates)):
+            self.assertEqual(self.sso(groups=groups), "/")
+            state = self.ok("GET", "state")
+            self.assertEqual((state["user"]["role"], state["webhook"], state["sso"]), (role, None, None))
+            for method, path in every - may:
+                r = self.c.request(method, re.sub(r"{\w+}", "1", path), json={})
+                self.assertEqual((r.status_code, "Your role" in r.text), (403, True), (role, method, path))
+            for method, path in operates & may:
+                self.assertNotEqual(self.c.request(method, re.sub(r"{\w+}", "1", path), json={}).status_code, 403, (method, path))
+        self.ok("POST", "points/protect", **point, on=True)
+        self.assertEqual(self.req("POST", "points/protect", **point, on=False).status_code, 403)
+        self.assertEqual(self.wait(self.ok("POST", f"jobs/{job}/run")["run"])["status"], "ok")
+        self.assertEqual(self.sso(groups=["family", "admins"]), "/")
+        self.ok("POST", "points/protect", **point, on=False)
+
     def test_sso_refuses(self):
         other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         now = int(time.time())
-        for claims, signer in (({"groups": ["family"]}, None), ({"groups": None}, None), ({"aud": "other-app"}, None),
+        for claims, signer in (({"groups": ["friends"]}, None), ({"groups": None}, None), ({"aud": "other-app"}, None),
                                ({"iss": "https://evil.example.com"}, None), ({"nonce": "x"}, None), ({"exp": now - 90}, None),
                                ({}, (other, "RS256")), ({}, ("hush" * 10, "HS256")), ({}, (None, "none"))):
             self.signer = signer

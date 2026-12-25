@@ -113,10 +113,12 @@ def finish(state, code, browser):
             groups = info.get(c["claim"])
     groups = [groups] if isinstance(groups, str) else groups if isinstance(groups, list) else []
     name = claims.get("name") or claims.get("preferred_username") or claims.get("email") or claims["sub"]
-    if c["group"] not in groups:
-        # Whoever is in can delete every backup, so an account at the provider alone is not enough.
-        raise PVEError(f"{name} is not in the group \"{c['group']}\", which may use Lifeboat", 403)
-    return {"name": str(name), "sub": claims["sub"], "id_token": raw}
+    # The highest role counts. An account at the provider alone is not enough to get in.
+    role = next((r for r, key in (("admin", "group"), ("operator", "operator_group"), ("viewer", "viewer_group"))
+                 if c.get(key) and c[key] in groups), None)
+    if not role:
+        raise PVEError(f"{name} is not in a group that may use Lifeboat", 403)
+    return {"name": str(name), "role": role, "sub": claims["sub"], "id_token": raw}
 
 
 def logout_url(id_token):

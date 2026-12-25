@@ -20,7 +20,7 @@ Browser ──> Lifeboat ──> Nimbus ──> Proxmox ──> NAS or USB disk
 
 ## Security
 
-- **Whoever signs in to Lifeboat can delete backups.** Use HTTPS, and keep it off the internet.
+- **An administrator of Lifeboat can delete backups.** Give others the role of [operator or viewer](sign-in.md#who-gets-in). Use HTTPS, and keep it off the internet.
 - The volume `lifeboat-data` holds the Nimbus token, cloud secrets, recovery keys, and NAS and mail passwords **in plain text**. Treat it as a secret.
 - Backups on your own storage are not encrypted, unless the storage does that. Cloud copies are.
 - Stored passwords and tokens are never sent to another address than they were entered for.
@@ -29,5 +29,5 @@ Browser ──> Lifeboat ──> Nimbus ──> Proxmox ──> NAS or USB disk
 
 - **Every backup is a full one.** Compressed, but not incremental, so it takes more space than Veeam.
 - **Whole VMs only.** No restore of single files, and nothing special for Active Directory or SQL. Take care with more than one domain controller: restoring an old copy next to a live one can damage the domain.
-- No roles: everyone who can sign in, with the password or through [Keystone](sign-in.md), can do everything.
+- Roles come from groups in Keystone or another provider. There are no separate accounts in Lifeboat itself, and a role counts for all hosts.
 - Proxmox reserves some settings for `root@pam`. Restoring VMs with passthrough hardware, or containers with host folders mounted, may therefore fail through Nimbus.

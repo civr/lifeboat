@@ -26,9 +26,21 @@ Choose **Another OpenID Connect provider** and register Lifeboat there as a web 
 
 ## Who gets in
 
-Everyone who gets in can restore and delete backups. So only members of one group may sign in, `admins` unless you change it. Lifeboat has no roles.
+Only members of a group that you enter. The group decides the role:
 
-Removing someone from the group stops the next sign-in. It does not end a session that is already open; restart Lifeboat for that.
+| | Viewer | Operator | Administrator |
+|---|---|---|---|
+| See VMs, jobs, backups and history | Yes | Yes | Yes |
+| Run and stop jobs, quick backup | | Yes | Yes |
+| Restore, test a restore, download a cloud copy | | Yes | Yes |
+| Protect a backup | | Yes | Yes |
+| Remove protection, delete a backup | | | Yes |
+| Change jobs, storage, clouds and settings | | | Yes |
+
+- Administrators are the group `admins`, unless you change it. The other two groups are optional.
+- Someone in more than one group gets the highest role.
+- The Lifeboat password always gives the role of administrator.
+- A change of groups counts from the next sign-in. It does not change a session that is already open (at most 12 hours); restart Lifeboat to end those.
 
 ## The password keeps working
 

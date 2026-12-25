@@ -23,7 +23,8 @@ import sso
 from pve import PVE, PVEError, nimbus
 
 SESSION_HOURS = 12
-sessions = {}  # hashed cookie -> who and until when; a restart signs everyone out
+ROLES = ["viewer", "operator", "admin"]  # each may also do what the ones before it may
+sessions = {}  # hashed cookie -> who, which role and until when; a restart signs everyone out
 failures = {}  # client address -> times of failed sign-ins
 
 
@@ -59,11 +60,19 @@ def signed_in(request: Request):
     return session
 
 
-def open_session(request: Request, response: Response, name, id_token=None):
+def at_least(role):
+    def check(session: dict = Depends(signed_in)):
+        if ROLES.index(session["role"]) < ROLES.index(role):
+            raise HTTPException(403, f"Your role ({session['role']}) may not do this")
+        return session
+    return [Depends(check)]
+
+
+def open_session(request: Request, response: Response, name, role, id_token=None):
     for key in [k for k, s in list(sessions.items()) if s["until"] < time.time()]:
         sessions.pop(key, None)
     token = secrets.token_urlsafe(32)
-    sessions[digest(token)] = {"until": time.time() + SESSION_HOURS * 3600, "name": name, "id_token": id_token}
+    sessions[digest(token)] = {"until": time.time() + SESSION_HOURS * 3600, "name": name, "role": role, "id_token": id_token}
     https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
     response.set_cookie("lifeboat", token, httponly=True, samesite="strict", secure=https, max_age=SESSION_HOURS * 3600)
 
@@ -78,7 +87,7 @@ async def lifespan(_):
 
 
 app = FastAPI(title="Lifeboat", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-auth = [Depends(signed_in)]
+viewer, operator, admin = map(at_least, ROLES)
 
 
 @app.exception_handler(PVEError)
@@ -110,11 +119,11 @@ def login(body: Login, request: Request, response: Response):
         failures[client] = recent + [time.time()]
         raise HTTPException(401, "That password is not correct")
     failures.pop(client, None)
-    open_session(request, response, "admin")
+    open_session(request, response, "admin", "admin")
     return {}
 
 
-@app.post("/api/logout", dependencies=auth)
+@app.post("/api/logout", dependencies=viewer)
 def logout(request: Request):
     session = sessions.pop(digest(request.cookies["lifeboat"]), None)
     return {"next": sso.logout_url(session["id_token"]) if session and session["id_token"] else None}
@@ -153,7 +162,7 @@ def sso_callback(request: Request, state: str = "", code: str = "", error: str =
         response = RedirectResponse("/?error=" + quote(str(e)), 303)
     else:
         response = RedirectResponse("/", 303)
-        open_session(request, response, person["name"], person["id_token"])
+        open_session(request, response, person["name"], person["role"], person["id_token"])
     response.delete_cookie("lifeboat_sso", path="/api/sso")
     return response
 
@@ -165,18 +174,20 @@ class SsoIn(BaseModel):
     public_url: str = Field(default="", max_length=300)
     client_id: str = Field(default="", max_length=300)
     client_secret: str = Field(default="", max_length=500)
-    group: str = Field(default="", max_length=200)
+    group: str = Field(default="", max_length=200)  # administrators
+    operator_group: str = Field(default="", max_length=200)
+    viewer_group: str = Field(default="", max_length=200)
     claim: str = Field(default="groups", pattern=r"^[\w:./-]+$", max_length=100)
     scope: str = Field(default="openid profile email", pattern=r"^openid( [\w:./-]+)*$", max_length=300)
 
 
-@app.post("/api/sso", dependencies=auth)
+@app.post("/api/sso", dependencies=admin)
 def save_sso(body: SsoIn):
     if not body.provider:
         db.set_setting("sso", "null")
         return {}
     c, old = body.model_dump(), sso.config() or {}
-    for key in ("name", "issuer", "public_url", "client_id", "client_secret", "group"):
+    for key in ("name", "issuer", "public_url", "client_id", "client_secret", "group", "operator_group", "viewer_group"):
         c[key] = c[key].strip()
     c["issuer"], c["public_url"] = c["issuer"].rstrip("/"), c["public_url"].rstrip("/")
     c["name"] = c["name"] or ("Keystone" if body.provider == "keystone" else "single sign-on")
@@ -186,7 +197,7 @@ def save_sso(body: SsoIn):
         if not re.match(r"^https?://[^/\s?#]+(/[^\s?#]*)?$", c[key]):
             raise HTTPException(422, f"Enter {label}, starting with https://")
     if not c["client_id"] or not c["group"]:
-        raise HTTPException(422, "Enter the client ID and the group that may use Lifeboat")
+        raise HTTPException(422, "Enter the client ID and the group of the administrators")
     if not c["client_secret"]:
         # Never send the stored secret to a provider it was not entered for.
         if (old.get("issuer"), old.get("client_id")) != (c["issuer"], c["client_id"]):
@@ -236,9 +247,10 @@ def cloud_details(c):
     return {"settings": None, "where": json.loads(c["settings"]).get("where", ""), **used}
 
 
-@app.get("/api/state", dependencies=auth)
+@app.get("/api/state", dependencies=viewer)
 def state(fresh: bool = False, session: dict = Depends(signed_in)):
     jobs, data = load_jobs(), engine.overview(0 if fresh else 20)
+    manages = session["role"] == "admin"  # the settings, such as a webhook address, are not for the others
     tests = {(t["server_id"], t["vmid"]): t for t in db.rows(
         "SELECT server_id,vmid,status,message,finished,run_id,MAX(id) FROM items "
         "WHERE kind='test' AND status NOT IN ('pending','running','cancelled') GROUP BY server_id,vmid")}
@@ -271,14 +283,15 @@ def state(fresh: bool = False, session: dict = Depends(signed_in)):
                    "(SELECT COUNT(*) FROM items i WHERE i.run_id=r.id AND i.status NOT IN ('pending','running')) done "
                    "FROM runs r ORDER BY r.id DESC LIMIT 200")
     return {"servers": servers, "vms": vms, "points": points, "jobs": jobs, "runs": runs,
-            "user": {"name": session["name"], "sso": bool(session["id_token"])}, "sso": sso_settings(),
-            "webhook": db.setting("webhook"), "mail": mail_settings(), "copies": copies,
+            "user": {"name": session["name"], "sso": bool(session["id_token"]), "role": session["role"]},
+            "sso": sso_settings() if manages else None, "webhook": db.setting("webhook") if manages else None,
+            "mail": mail_settings() if manages else None, "copies": copies,
             "clouds": [{**c, **cloud_details(c)} for c in db.rows("SELECT id,name,type,settings,upload_limit,synced FROM clouds ORDER BY name")],
             "today": time.time(), "days": engine.backups_per_day(),
             "nimbus": {"url": db.setting("nimbus_url"), "problem": data["problem"]}}
 
 
-@app.get("/api/runs/{run_id}", dependencies=auth)
+@app.get("/api/runs/{run_id}", dependencies=viewer)
 def run_detail(run_id: int):
     found = db.row("SELECT * FROM runs WHERE id=?", run_id)
     if not found:
@@ -287,7 +300,7 @@ def run_detail(run_id: int):
     return {**found, "items": db.rows("SELECT * FROM items WHERE run_id=? ORDER BY id", run_id)}
 
 
-@app.post("/api/runs/{run_id}/stop", dependencies=auth)
+@app.post("/api/runs/{run_id}/stop", dependencies=operator)
 def stop_run(run_id: int):
     if not db.row("SELECT 1 FROM runs WHERE id=? AND status IN ('queued','running')", run_id):
         raise HTTPException(409, "This run has already finished")
@@ -302,7 +315,7 @@ class NimbusIn(BaseModel):
     token: str = Field(default="", pattern=r"^(nbt_[\w-]+)?$", max_length=200)
 
 
-@app.post("/api/nimbus", dependencies=auth)
+@app.post("/api/nimbus", dependencies=admin)
 def connect_nimbus(body: NimbusIn):
     url, old = body.url.strip().rstrip("/"), db.setting("nimbus_url")
     if not body.token and url != old:
@@ -334,7 +347,7 @@ class StorageIn(BaseModel):
     domain: str = Field(default="", max_length=200)
 
 
-@app.post("/api/storages", dependencies=auth)
+@app.post("/api/storages", dependencies=admin)
 def add_storage(body: StorageIn):
     params = {"storage": body.name, "type": body.type, "content": "backup"}
     if body.type == "dir":
@@ -356,7 +369,7 @@ def add_storage(body: StorageIn):
     return {}
 
 
-@app.delete("/api/storages/{server_id}/{name}", dependencies=auth)
+@app.delete("/api/storages/{server_id}/{name}", dependencies=admin)
 def remove_storage(server_id: int, name: str):
     pve = PVE(engine.server(server_id))
     if db.row("SELECT 1 FROM jobs WHERE server_id=? AND storage=?", server_id, name):
@@ -379,7 +392,7 @@ class ShareIn(BaseModel):
     domain: str = Field(default="", max_length=200)
 
 
-@app.get("/api/shares/{server_id}/{storage}", dependencies=auth)
+@app.get("/api/shares/{server_id}/{storage}", dependencies=admin)
 def share_hint(server_id: int, storage: str):
     """Fills in what is already known: the earlier access, or else what Proxmox uses."""
     known = db.row("SELECT host,share,folder,username,domain FROM shares WHERE server_id=? AND storage=?", server_id, storage)
@@ -390,7 +403,7 @@ def share_hint(server_id: int, storage: str):
             "username": c.get("username", ""), "domain": c.get("domain", ""), "export": c.get("export", "")}
 
 
-@app.post("/api/shares", dependencies=auth)
+@app.post("/api/shares", dependencies=admin)
 def save_share(body: ShareIn):
     if ".." in body.folder.split("/"):
         raise HTTPException(422, "Enter the folder without ..")
@@ -415,12 +428,12 @@ class CloudIn(BaseModel):
     upload_limit: int = Field(default=0, ge=0, le=100000)
 
 
-@app.post("/api/clouds/google-url", dependencies=auth)
+@app.post("/api/clouds/google-url", dependencies=admin)
 def google_url(body: CloudIn):
     return {"url": clouds.google_url(body.client_id)}
 
 
-@app.post("/api/clouds", dependencies=auth)
+@app.post("/api/clouds", dependencies=admin)
 def add_cloud(body: CloudIn):
     if db.row("SELECT 1 FROM clouds WHERE name=?", body.name):
         raise HTTPException(409, "There is already a cloud with this name")
@@ -445,20 +458,20 @@ class Password(BaseModel):
     password: str = Field(max_length=200)
 
 
-@app.post("/api/clouds/{cloud_id}/key", dependencies=auth)
+@app.post("/api/clouds/{cloud_id}/key", dependencies=admin)
 def cloud_key(cloud_id: int, body: Password):
     if not password_ok(body.password):
         raise HTTPException(403, "That password is not correct")
     return {"key": engine.get_cloud(cloud_id)["key"]}
 
 
-@app.post("/api/clouds/{cloud_id}/sync", dependencies=auth)
+@app.post("/api/clouds/{cloud_id}/sync", dependencies=operator)
 def sync_cloud(cloud_id: int):
     clouds.sync(engine.get_cloud(cloud_id), engine.TZ)
     return {}
 
 
-@app.delete("/api/clouds/{cloud_id}", dependencies=auth)
+@app.delete("/api/clouds/{cloud_id}", dependencies=admin)
 def remove_cloud(cloud_id: int):
     if db.row("SELECT 1 FROM jobs WHERE cloud_id=?", cloud_id):
         raise HTTPException(409, "A job still copies to this cloud")
@@ -475,7 +488,7 @@ class FetchIn(BaseModel):
     storage: str = Field(max_length=100)
 
 
-@app.post("/api/clouds/fetch", dependencies=auth)
+@app.post("/api/clouds/fetch", dependencies=operator)
 def fetch_copy(body: FetchIn):
     f = db.row("SELECT * FROM cloud_files WHERE cloud_id=? AND path=?", body.cloud_id, body.path)
     if not f:
@@ -564,26 +577,26 @@ def not_running(job_id):
         raise HTTPException(409, "This job is running")
 
 
-@app.post("/api/jobs", dependencies=auth)
+@app.post("/api/jobs", dependencies=admin)
 def add_job(body: JobIn):
     return save_job(body)
 
 
-@app.put("/api/jobs/{job_id}", dependencies=auth)
+@app.put("/api/jobs/{job_id}", dependencies=admin)
 def edit_job(job_id: int, body: JobIn):
     job_or_404(job_id)
     not_running(job_id)
     return save_job(body, job_id)
 
 
-@app.delete("/api/jobs/{job_id}", dependencies=auth)
+@app.delete("/api/jobs/{job_id}", dependencies=admin)
 def remove_job(job_id: int):
     not_running(job_id)
     db.run("DELETE FROM jobs WHERE id=?", job_id)
     return {}
 
 
-@app.post("/api/jobs/{job_id}/run", dependencies=auth)
+@app.post("/api/jobs/{job_id}/run", dependencies=operator)
 def run_job(job_id: int):
     job = job_or_404(job_id)
     not_running(job_id)
@@ -597,7 +610,7 @@ class QuickIn(BaseModel):
     protect: bool = False
 
 
-@app.post("/api/vms/backup", dependencies=auth)
+@app.post("/api/vms/backup", dependencies=operator)
 def quick_backup(body: QuickIn):
     vm = next((v for v in engine.inventory(engine.server(body.server_id))["vms"] if v["vmid"] == body.vmid), None)
     if not vm:
@@ -638,12 +651,12 @@ def label(p):
     return p["name"] or f"VM {p['vmid']}"
 
 
-@app.get("/api/servers/{server_id}/nextid", dependencies=auth)
+@app.get("/api/servers/{server_id}/nextid", dependencies=operator)
 def next_id(server_id: int):
     return {"id": int(PVE(engine.server(server_id)).get("cluster", "nextid"))}
 
 
-@app.post("/api/points/restore", dependencies=auth)
+@app.post("/api/points/restore", dependencies=operator)
 def restore_point(body: RestoreIn):
     point, inv = find_point(body), engine.inventory(engine.server(body.server_id))
     if any(v["vmid"] == body.new_id for v in inv["vms"]):
@@ -654,7 +667,7 @@ def restore_point(body: RestoreIn):
                                 body.node, body.new_id, body.storage, body.disconnect, body.power_on)}
 
 
-@app.post("/api/points/test", dependencies=auth)
+@app.post("/api/points/test", dependencies=operator)
 def test_point(body: TestIn):
     point = find_point(body)
     return {"run": engine.start("test", f"Test {label(point)}", body.server_id, engine.test_run, point, body.storage)}
@@ -664,14 +677,16 @@ class ProtectIn(PointIn):
     on: bool
 
 
-@app.post("/api/points/protect", dependencies=auth)
-def protect_point(body: ProtectIn):
+@app.post("/api/points/protect", dependencies=operator)
+def protect_point(body: ProtectIn, session: dict = Depends(signed_in)):
+    if not body.on and session["role"] != "admin":
+        raise HTTPException(403, "Only an administrator may remove the protection, because the backup can then be deleted")
     engine.protect(engine.server(body.server_id), find_point(body), body.on)
     engine.forget_cache()
     return {}
 
 
-@app.post("/api/points/delete", dependencies=auth)
+@app.post("/api/points/delete", dependencies=admin)
 def delete_point(body: PointIn):
     point = find_point(body)
     if point["protected"]:
@@ -688,7 +703,7 @@ class PasswordIn(BaseModel):
     new: str = Field(min_length=10, max_length=200)
 
 
-@app.post("/api/password", dependencies=auth)
+@app.post("/api/password", dependencies=admin)
 def change_password(body: PasswordIn):
     if not password_ok(body.current):
         raise HTTPException(403, "The current password is not correct")
@@ -708,7 +723,7 @@ class MailIn(BaseModel):
     when: Literal["always", "problems"] = "always"
 
 
-@app.post("/api/mail", dependencies=auth)
+@app.post("/api/mail", dependencies=admin)
 def save_mail(body: MailIn):
     """Saves only settings that work: it sends a test message first. An empty server turns mail off."""
     if not body.host:
@@ -734,7 +749,7 @@ class WebhookIn(BaseModel):
     url: str = Field(max_length=500)
 
 
-@app.post("/api/webhook", dependencies=auth)
+@app.post("/api/webhook", dependencies=admin)
 def save_webhook(body: WebhookIn):
     if body.url and not re.match(r"https?://", body.url):
         raise HTTPException(422, "The address must start with http:// or https://")

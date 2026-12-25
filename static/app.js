@@ -56,6 +56,12 @@ const pointKey = p => p.server_id + "|" + p.volid;
 const icon = (name, cls = "", px = 16) => html`<svg class="i ${cls}" viewBox="0 0 36 36" width="${px}" height="${px}" aria-hidden="true">${new Safe(SHAPES[name])}</svg>`;
 const NAV = [["Manage", ["overview", "jobs", "points"]], ["Infrastructure", ["vms", "storage", "clouds", "servers"]], ["Operate", ["history"]], ["", ["settings"]]];
 
+// What each role may do. The server decides; this only hides what would be refused.
+const ROLE = { admin: "Administrator", operator: "Operator", viewer: "Viewer" };
+const OPERATES = ["quick", "run-job", "stop-run", "restore", "test", "protect", "fetch", "sync-cloud"], LOOKS = ["to-points"];
+const isAdmin = () => S.user.role === "admin";
+const may = (act, x) => isAdmin() || LOOKS.includes(act) || S.user.role === "operator" && OPERATES.includes(act) && !(act === "protect" && x?.protected);
+
 // ---------- overview ----------
 function issues() {
   const out = [], add = (level, text, sub, to, key) => out.push({ level, text, sub, to, key });
@@ -104,7 +110,7 @@ function setup() {
     ["Create a job", "Choose the VMs, the time and how long to keep backups", S.jobs.length, "new-job"],
     ["Run it and test a restore", "Only a tested backup is a backup", S.vms.some(v => v.test), S.points.length ? "go-points" : "go-jobs"]];
   const next = steps.findIndex(s => !s[2]);
-  return next < 0 ? "" : card("Set up Lifeboat", html`<ol class="steps">${steps.map(([t, sub, done, act], i) => html`<li class="${done ? "done" : i === next ? "next" : ""}">
+  return next < 0 || !isAdmin() ? "" : card("Set up Lifeboat", html`<ol class="steps">${steps.map(([t, sub, done, act], i) => html`<li class="${done ? "done" : i === next ? "next" : ""}">
     <span class="nr">${done ? icon("check", "", 12) : i + 1}</span><span><b>${t}</b><small>${sub}</small></span>${i === next ? html`<button class="btn sm primary" data-act="${act}">${t}</button>` : ""}</li>`)}</ol>`, "wide", html`<small>${steps.filter(x => x[2]).length} of ${steps.length} done</small>`);
 }
 
@@ -221,11 +227,11 @@ function render() {
   document.title = `Lifeboat - ${name(v)}`;
   $(".page-title").textContent = name(v);
   if ($("#filter").value !== filter) $("#filter").value = filter;
-  put($(".aside nav"), NAV.map(([group, keys]) => html`<div class="nav-cat">${group ? html`<div class="nav-group">${group}</div>` : ""}${keys.map(k =>
+  put($(".aside nav"), NAV.map(([group, keys]) => html`<div class="nav-cat">${group ? html`<div class="nav-group">${group}</div>` : ""}${keys.filter(k => k !== "settings" || isAdmin()).map(k =>
     html`<button class="nav-link" data-view="${k}" title="${name(VIEWS[k])}" ${k === view ? new Safe('aria-current="page"') : ""}>${icon(k)}<span>${name(VIEWS[k])}</span></button>`)}</div>`));
   put($(".tools"), html`<button class="topbar-btn" data-act="theme" aria-label="Switch to ${dark() ? "light" : "dark"} mode" title="${dark() ? "Light" : "Dark"} mode">${SUN_MOON()}</button>
-    <button class="topbar-menu" data-act="user" aria-haspopup="menu" aria-expanded="${open === "user"}"><span class="avatar" aria-hidden="true">${initials(S.user.name)}</span><span class="who"><b>${S.user.name}</b><small>${S.user.sso ? S.sso?.name || "Single sign-on" : "Lifeboat password"}</small></span>${icon("down", "", 12)}</button>
-    ${open === "user" ? html`<div class="menu" role="menu"><button role="menuitem" data-view="settings">${icon("settings", "", 14)}Settings</button><hr><button role="menuitem" class="red" data-act="logout">${icon("out", "", 14)}Sign out</button></div>` : ""}`);
+    <button class="topbar-menu" data-act="user" aria-haspopup="menu" aria-expanded="${open === "user"}"><span class="avatar" aria-hidden="true">${initials(S.user.name)}</span><span class="who"><b>${S.user.name}</b><small>${ROLE[S.user.role]}</small></span>${icon("down", "", 12)}</button>
+    ${open === "user" ? html`<div class="menu" role="menu">${isAdmin() ? html`<button role="menuitem" data-view="settings">${icon("settings", "", 14)}Settings</button><hr>` : ""}<button role="menuitem" class="red" data-act="logout">${icon("out", "", 14)}Sign out</button></div>` : ""}`);
   const running = S.runs.filter(active).length, day = Date.now() / 1000 - 86400, failed = S.runs.filter(r => r.status === "failed" && r.finished > day).length;
   put($(".app-footer"), html`<button data-act="tasks" aria-expanded="${open === "tasks"}"><b>Recent tasks</b><span>Running: <i class="${running ? "run" : ""}">${running}</i></span><span>Error: <i class="${failed ? "bad" : ""}">${failed}</i></span>${icon("down", "", 12)}</button>`);
   const tasks = $(".tasks");
@@ -233,7 +239,7 @@ function render() {
   if (!tasks.hidden) put(tasks, html`<h2>Recent tasks</h2>${S.runs.length ? html`<table><thead><tr><th>Task<th>Type<th>Started<th>Duration<th>Status</tr></thead><tbody>${S.runs.slice(0, 20).map(r =>
     html`<tr class="pick" data-view="history" data-pick="${r.id}"><td>${r.title}<td>${KINDS[r.kind]}<td class="time">${when(r.started || r.queued)}<td>${took(r)}<td>${tag(STATUS, r.status)}</tr>`)}</tbody></table>` : html`<p class="quiet">Nothing has run yet.</p>`}`);
 
-  put($(".pagehead"), html`<h1>${v.title}</h1><p>${v.sub?.()}</p><div class="acts">${v.actions(sel).filter(a => a[2] || a[3] !== "primary" || !v.list().length || sel).map(([act, text, on, cls]) =>
+  put($(".pagehead"), html`<h1>${v.title}</h1><p>${v.sub?.()}</p><div class="acts">${v.actions(sel).filter(a => may(a[0], sel)).filter(a => a[2] || a[3] !== "primary" || !v.list().length || sel).map(([act, text, on, cls]) =>
     html`<button class="btn sm ${cls}" data-act="${act}" ${on ? "" : new Safe("disabled")}>${act.startsWith("add") || act.startsWith("new") ? icon("plus", "", 13) : ""}${text}</button>`)}${v.head ? html`<button class="btn sm icon" data-act="refresh" aria-label="Refresh" title="Refresh">${icon("refresh", "", 14)}</button>` : ""}</div>`);
 
   if (view === "settings") { if (!$(".settings")) put($(".body"), settingsPage()); $(".detail").hidden = true; return; }
@@ -249,7 +255,7 @@ function render() {
     ${items.length ? html`<div class="sheet"><table><thead><tr>${v.head.map((h, i) => html`<th class="${v.num?.includes(i) ? "num" : ""}">${h}</th>`)}</tr></thead><tbody>
       ${shown.map(x => html`<tr class="pick" tabindex="0" data-key="${v.key(x)}" aria-selected="${String(v.key(x)) === picked[view]}">${v.cells(x).map((c, i) => html`<td class="${v.num?.includes(i) ? "num" : ""}">${c}</td>`)}</tr>`)}</tbody></table></div>
       ${items.length > 500 ? html`<div class="empty">Showing the newest 500 of ${items.length}. Search to narrow it down.</div>` : ""}`
-      : html`<div class="empty">${none ? html`<p>${none}</p>` : html`<p>Connect Lifeboat to Nimbus to see your Proxmox hosts and make backups.</p><button class="btn primary" data-act="nimbus">Connect Nimbus</button>`}</div>`}`);
+      : html`<div class="empty">${none ? html`<p>${none}</p>` : html`<p>Connect Lifeboat to Nimbus to see your Proxmox hosts and make backups.</p>${isAdmin() ? html`<button class="btn primary" data-act="nimbus">Connect Nimbus</button>` : ""}`}</div>`}`);
   const d = sel && v.detail?.(sel), box = $(".detail");
   box.hidden = !d;
   if (d) { const y = box.scrollTop; put(box, html`<header><strong>${d[0]}</strong></header>${d[1]}`); box.scrollTop = y; }
@@ -285,12 +291,13 @@ let section = "signin";
 const SECTIONS = { signin: ["key", "Single sign-on"], password: ["lock", "Password"], mail: ["envelope", "Mail report"], webhook: ["refresh", "Webhook"], nimbus: ["servers", "Nimbus"] };
 const FORMS = {
   signin: () => { const c = S.sso || {}, here = location.origin; return html`<form id="sso-form"><h2>Single sign-on</h2><p class="lead">Sign in with Keystone or another OpenID Connect provider. The Lifeboat password keeps working, so that you can get in when the provider itself is down.</p>
-    ${select("Provider", "provider", [["", "Off"], ["keystone", "Keystone"], ["oidc", "Another OpenID Connect provider"]], c.provider || "")}
+    <div class="row">${select("Provider", "provider", [["", "Off"], ["keystone", "Keystone"], ["oidc", "Another OpenID Connect provider"]], c.provider || "")}
+      ${[["Name on the button", "name", c.provider === "oidc" ? c.name : ""], ["Claim with the groups", "claim", c.claim || "groups"], ["Scopes", "scope", c.scope || "openid profile email"]].map(f => html`<div class="other">${field(...f)}</div>`)}</div>
     <div id="sso-more"><div class="note" id="sso-steps"></div>
     <div class="row">${field("Address of the provider", "issuer", c.issuer, "", 'type="url" placeholder="https://keystone.example.com"')}${field("Address of Lifeboat", "public_url", c.public_url || here, "", 'type="url"')}</div>
     <div class="row">${field("Client ID", "client_id", c.client_id, "", 'autocomplete="off"')}${field("Client secret", "client_secret", "", "", `type="password" autocomplete="new-password" placeholder="${c.client_id ? "Unchanged" : ""}"`)}</div>
-    <div class="row">${field("Group that may use Lifeboat", "group", c.group ?? "admins", "Whoever signs in can delete backups, so only this group gets in.")}<div class="other">${field("Name on the button", "name", c.provider === "oidc" ? c.name : "")}</div></div>
-    <div class="row other">${field("Claim with the groups", "claim", c.claim || "groups")}${field("Scopes", "scope", c.scope || "openid profile email")}</div></div>
+    <div class="row">${field("Group of administrators", "group", c.group ?? "admins", "Can do everything.")}${field("Group of operators", "operator_group", c.operator_group, "Run, restore and test. Cannot delete or change settings.", 'placeholder="None"')}${field("Group of viewers", "viewer_group", c.viewer_group, "Can only look.", 'placeholder="None"')}</div>
+    </div>
     <div class="error" role="alert"></div><button class="btn primary">Save</button></form>`; },
   password: () => html`<form id="password"><h2>Password</h2><p class="lead">At least 10 characters. You sign in again afterwards.</p><div class="row">${field("Current password", "current", "", "", 'type="password" autocomplete="current-password" required')}${field("New password", "new", "", "", 'type="password" autocomplete="new-password" minlength="10" required')}</div><div class="error" role="alert"></div><button class="btn primary">Change password</button></form>`,
   mail: () => html`<form id="mail"><h2>Mail report</h2><p class="lead">Saving sends a test message. Empty the mail server to turn reports off.</p>

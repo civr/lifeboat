@@ -13,7 +13,7 @@ docker compose up -d --build
 docker compose logs lifeboat     # shows the first password
 ```
 
-Open `http://<docker-host>:8090`. Use HTTPS through your reverse proxy for anything but a first try, and keep it off the internet: whoever signs in can delete backups. The container needs to reach Nimbus and, for cloud copies, your NAS (SMB, port 445) and the internet.
+Open `http://<docker-host>:8090`. Use HTTPS through your reverse proxy for anything but a first try, and keep it off the internet: with the password anyone can delete backups. The container needs to reach Nimbus and, for cloud copies, your NAS (SMB, port 445) and the internet.
 
 ## 3. First backup
 

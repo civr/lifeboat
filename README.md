@@ -10,7 +10,7 @@ Backup console for Proxmox VE, in one small Docker container. It works through *
 - **Encrypted copies** in SharePoint, OneDrive for work or Google Drive
 - **Quick backup** of one VM, and restore points that no clean-up may touch
 - **Reports** by mail, and a webhook for Home Assistant
-- **Sign in with Keystone** or another OpenID Connect provider
+- **Sign in with Keystone** or another OpenID Connect provider, with roles for administrators, operators and viewers
 - Light and dark, in exactly the look of Nimbus and Bastion
 
 Not in Lifeboat: incremental backups and restoring single files. See [How it works](docs/how-it-works.md).
