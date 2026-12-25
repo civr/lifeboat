@@ -48,3 +48,25 @@ jobs:
           docker tag "$IMAGE:latest" "$IMAGE:sha-${GITHUB_SHA::7}"
           docker push "$IMAGE:sha-${GITHUB_SHA::7}"
           docker push "$IMAGE:latest"
+
+  # Updates the Lifeboat on the machine of the self-hosted runner.
+  deploy:
+    needs: publish
+    runs-on: self-hosted
+    timeout-minutes: 720
+    permissions: {}
+    steps:
+      - name: Pull and restart Lifeboat, once no run is busy
+        run: |
+          docker info >/dev/null 2>&1 && d=docker || d="sudo -n docker"
+          label() { $d inspect -f "{{index .Config.Labels \"com.docker.compose.project$1\"}}" lifeboat; }
+          dir=$(label .working_dir) && project=$(label "") && cd "$dir" || { echo "::error::No Lifeboat from Docker Compose on this runner's machine"; exit 1; }
+          $d compose -p "$project" pull -q
+          # A restart would break off a backup or a restore.
+          while [ "$($d inspect -f '{{.State.Running}}' lifeboat)" = true ]; do
+            busy=$($d exec lifeboat python -c "import db; print(db.row(\"SELECT COUNT(*) n FROM runs WHERE status IN ('queued','running')\")['n'])")
+            [ "$busy" = 0 ] && break
+            echo "$busy run(s) busy, waiting"; sleep 60
+          done
+          $d compose -p "$project" up -d
+          $d compose -p "$project" ps
