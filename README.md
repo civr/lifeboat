@@ -21,7 +21,7 @@ Not in Lifeboat: restoring single files. See [How it works](docs/how-it-works.md
 
 ```sh
 git clone https://github.com/civr/lifeboat && cd lifeboat
-docker compose up -d --build
+docker compose up -d
 docker compose logs lifeboat     # shows the first password
 ```
 

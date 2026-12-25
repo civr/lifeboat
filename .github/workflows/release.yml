@@ -1,0 +1,37 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+# Releases queue up instead of racing for "latest".
+concurrency: release
+
+env:
+  IMAGE: ghcr.io/civr/lifeboat
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: docker build -t "$IMAGE:latest" --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" .
+      - name: Tests, inside the image that is published
+        run: |
+          docker run --rm --user root -v "$PWD:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 "$IMAGE:latest" \
+            sh -c 'pip install -q --root-user-action=ignore httpx2 && python -W ignore -m unittest test_lifeboat'
+      - name: It starts, and keeps its password after a restart
+        run: |
+          docker compose up -d --no-build --wait --wait-timeout 90
+          curl -fsS http://127.0.0.1:8090/ | grep -q data-look
+          docker compose up -d --no-build --force-recreate --wait --wait-timeout 90
+          ! docker compose logs lifeboat | grep "Lifeboat password"
+      - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - run: |
+          docker tag "$IMAGE:latest" "$IMAGE:sha-${GITHUB_SHA::7}"
+          docker push "$IMAGE:sha-${GITHUB_SHA::7}"
+          docker push "$IMAGE:latest"

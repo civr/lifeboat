@@ -1,7 +1,7 @@
 services:
   lifeboat:
-    build: .
-    pull_policy: build  # there is no published image: "up" always builds the code in this folder
+    image: ghcr.io/civr/lifeboat:latest  # published for every change on main
+    build: .                             # only for "up --build", with your own changes
     container_name: lifeboat
     restart: unless-stopped
     ports:

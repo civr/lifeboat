@@ -21,3 +21,5 @@ LIFEBOAT_DATA=./data python app.py   # http://localhost:8080
 ```
 
 The other end of `/api/backup` is `backend/app/routers/backup.py` in [project_nimbus](https://github.com/civr/project_nimbus). A new Proxmox call must be allowed there too.
+
+Every push to `main` builds the image, runs the tests inside it and publishes it as `ghcr.io/civr/lifeboat:latest` (`.github/workflows/release.yml`). To run your own changes: `docker compose up -d --build`.

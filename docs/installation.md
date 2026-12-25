@@ -9,7 +9,7 @@ You need a Nimbus version with backup support. As an administrator, go to **Sett
 ## 2. Start Lifeboat
 
 ```sh
-docker compose up -d --build
+docker compose up -d
 docker compose logs lifeboat     # shows the first password
 ```
 
@@ -43,8 +43,7 @@ If Lifeboat cannot reach the address, set the colour and upload the pictures on 
 ## Updating
 
 ```sh
-git pull
-docker compose up -d --build
+docker compose pull && docker compose up -d
 ```
 
 Settings, jobs and history are in the volume `lifeboat-data` and stay. Update when no job is running: a run that is interrupted is marked as failed.
