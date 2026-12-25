@@ -338,13 +338,15 @@ def connect_nimbus(body: NimbusIn):
 
 class StorageIn(BaseModel):
     server_id: int
-    type: Literal["nfs", "cifs", "dir"]
+    type: Literal["nfs", "cifs", "dir", "pbs"]
     name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]$", max_length=60)
     server: str = Field(default="", pattern=r"^[\w.:-]*$", max_length=200)
-    path: str = Field(min_length=1, max_length=400)  # export, share or folder
+    path: str = Field(min_length=1, max_length=400)  # export, share, folder or datastore
     username: str = Field(default="", max_length=200)
     password: str = Field(default="", max_length=200)
     domain: str = Field(default="", max_length=200)
+    namespace: str = Field(default="", pattern=r"^([\w-][\w./-]*)?$", max_length=250)
+    fingerprint: str = Field(default="", pattern=r"^(([A-Fa-f0-9]{2}:){31}[A-Fa-f0-9]{2})?$")
 
 
 @app.post("/api/storages", dependencies=admin)
@@ -357,9 +359,14 @@ def add_storage(body: StorageIn):
         params.update(path=body.path, is_mountpoint=1)
     else:
         if not body.server:
-            raise HTTPException(422, "Enter the address of the NAS")
+            raise HTTPException(422, "Enter the address")
         params["server"] = body.server
-        if body.type == "nfs":
+        if body.type == "pbs":
+            if "@" not in body.username or not body.password:
+                raise HTTPException(422, "Enter the user name with its realm, such as lifeboat@pbs, and the password")
+            params.update(datastore=body.path, namespace=body.namespace or None, username=body.username,
+                          password=body.password, fingerprint=body.fingerprint or None)
+        elif body.type == "nfs":
             params["export"] = body.path
         else:
             params.update(share=body.path.strip("/\\"), username=body.username or None,
@@ -535,20 +542,23 @@ def save_job(body: JobIn, job_id=None):
         raise HTTPException(409, "There is already a job with this name")
     if body.vmids == []:
         raise HTTPException(422, "Choose at least one VM")
-    if body.cloud_id:
-        engine.get_cloud(body.cloud_id)
-        engine.get_share(body.server_id, body.storage)
     keep = body.keep.model_dump()
     if not any(keep.values()):
         raise HTTPException(422, "Choose how many backups to keep")
     ref = engine.storage_ref(engine.server(body.server_id), body.storage)
+    if body.cloud_id:
+        if ref.startswith("pbs|"):
+            raise HTTPException(422, "Incremental backups are not files, so they cannot be copied to a cloud. "
+                                     "Make a second job to a NAS for that, for example every week.")
+        engine.get_cloud(body.cloud_id)
+        engine.get_share(body.server_id, body.storage)
     # Proxmox cleans up per VM ID and storage, so two jobs there would delete each other's backups.
     for other in db.rows("SELECT * FROM jobs WHERE storage_ref=? AND id IS NOT ?", ref, job_id):
         theirs = json.loads(other["vmids"]) if other["vmids"] else None
         overlap = body.vmids is None or theirs is None or set(body.vmids) & set(theirs)
         if overlap and other["server_id"] != body.server_id:
             raise HTTPException(409, f"Job \"{other['name']}\" on another host uses the same share, and VM IDs can clash. "
-                                     "Give each host its own share or export.")
+                                     "Give each host its own share, export or namespace.")
         if overlap and json.loads(other["keep"]) != keep:
             raise HTTPException(409, f"Job \"{other['name']}\" keeps a different number of backups of the same VMs on this "
                                      "storage. Use the same retention or another storage.")

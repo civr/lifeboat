@@ -76,6 +76,7 @@ function issues() {
   if (copy && ["failed", "warning"].includes(copy.status)) add(copy.status, `${copy.title} ${copy.status === "failed" ? "failed" : "had warnings"}`, when(copy.finished), "history", copy.id);
   const vm = v => VIEWS.vms.key(v);
   S.vms.filter(v => v.test?.status === "failed").forEach(v => add("failed", `Restore test of ${v.name} failed`, v.test.message, "vms", vm(v)));
+  S.points.filter(p => p.damaged).forEach(p => add("failed", `Backup of ${p.name || p.vmid} is damaged`, `From ${when(p.time)}, on ${p.storage}`, "points", pointKey(p)));
   S.vms.filter(v => v.protection === "none").forEach(v => add("failed", `${v.name} has no backup`, v.jobs.length ? `Waiting for ${v.jobs[0]}` : "Not in any job", "vms", vm(v)));
   S.vms.filter(v => v.protection === "stale").forEach(v => add("warning", `Backup of ${v.name} is old`, `From ${when(v.last)}`, "vms", vm(v)));
   S.vms.filter(v => v.protection === "nojob").forEach(v => add("warning", `${v.name} is no longer backed up`, "Not in an active job", "vms", vm(v)));
@@ -120,8 +121,7 @@ function overview() {
   const todo = issues(), stores = VIEWS.storage.list(), busy = S.runs.filter(active);
   const next = S.jobs.filter(j => j.enabled).sort((a, b) => a.next_run - b.next_run);
   const quiet = text => html`<p class="quiet">${text}</p>`;
-  const kept = [...S.points, ...S.copies].reduce((sum, p) => sum + p.size, 0);
-  return html`<div class="metrics">${metric("shield", "Protected VMs", ok, `of ${total}`, "vms")}${metric("points", "Restore points", S.points.length, size(kept), "points")}
+  return html`<div class="metrics">${metric("shield", "Protected VMs", ok, `of ${total}`, "vms")}${metric("points", "Restore points", S.points.length, `of ${new Set(S.points.map(p => p.server_id + "|" + p.vmid)).size} VMs`, "points")}
       ${metric("clouds", "Copies in the cloud", S.copies.length, `${n(v => v.cloud)} VMs`, "clouds")}${metric("warning", "Needs attention", todo.length, "", "overview")}</div>
     <div class="cards">${setup()}
     ${card("Virtual machines", html`<div class="split">${donut(states, total, "VMs")}<ul class="legend">${states.map(s => html`<li><button data-view="vms" data-filter="${s.name}"><i style="background:${s.color}"></i><span>${s.name}</span><b>${s.n}</b></button></li>`)}</ul></div>`, "", html`<a data-view="vms" href="#">View all</a>`)}
@@ -162,7 +162,7 @@ const VIEWS = {
   points: {
     title: "Restore points", sub: () => "Backups you can restore", key: pointKey, list: () => [...S.points, ...S.copies.map(c => ({ ...c, copy: true, volid: `${c.cloud_id}:${c.path}`, server_id: "cloud", server: c.host, storage: c.cloud }))].sort((a, b) => b.time - a.time), search: p => `${p.name} ${p.vmid} ${p.storage} ${p.server}`,
     head: ["VM", "ID", "Made on", "Size", "Storage", "Host", ""], num: [3],
-    cells: p => [html`<div class="named">${icon(p.type === "lxc" ? "lxc" : "vms")}<span>${p.name || "Unknown"}</span></div>`, p.vmid, when(p.time), size(p.size), p.copy ? html`<div class="named">${icon("clouds")}<span>${p.storage}</span></div>` : p.storage, p.server, p.copy ? html`<span class="tag">Encrypted</span>` : p.protected ? html`<span class="tag">Protected</span>` : ""],
+    cells: p => [html`<div class="named">${icon(p.type === "lxc" ? "lxc" : "vms")}<span>${p.name || "Unknown"}</span></div>`, p.vmid, when(p.time), size(p.size), p.copy ? html`<div class="named">${icon("clouds")}<span>${p.storage}</span></div>` : p.storage, p.server, p.copy ? html`<span class="tag">Encrypted</span>` : html`${p.damaged ? html`<span class="tag bad">Damaged</span> ` : ""}${p.protected ? html`<span class="tag">Protected</span> ` : ""}${p.incremental ? html`<span class="tag">Incremental</span>` : ""}`],
     empty: () => "No backups found on the connected storage.",
     actions: p => p?.copy ? [["fetch", "Download to storage", true, "primary"]] : [["restore", "Restore", p, "primary"], ["test", "Test restore", p], ["protect", p?.protected ? "Remove protection" : "Protect", p], ["del-point", "Delete", p && !p.protected, "danger"]] },
   clouds: {
@@ -178,9 +178,9 @@ const VIEWS = {
     cells: s => [html`<div class="named">${icon("storage")}<span>${s.storage}</span></div>`, s.type.toUpperCase(), s.server,
       s.total ? html`<div class="bar"><i class="${s.used / s.total > .9 ? "full" : ""}" style="width:${Math.round(s.used / s.total * 100)}%"></i></div><div class="sub">${size(s.used)} of ${size(s.total)}</div>` : "–",
       s.total ? size(s.total - s.used) : "–", s.cloud_access || "Not set",
-      !s.available ? html`<span class="tag bad">Not available</span>` : s.remote ? html`<span class="tag ok">Separate from host</span>` : html`<span class="tag warn">On the host itself</span>`],
+      !s.available ? html`<span class="tag bad">Not available</span>` : s.type === "pbs" ? html`<span class="tag ok">Incremental</span>` : s.remote ? html`<span class="tag ok">Separate from host</span>` : html`<span class="tag warn">On the host itself</span>`],
     empty: () => S.servers.length ? "No backup storage yet. Connect a NAS share or a USB disk." : VIEWS.servers.empty(),
-    actions: s => [["add-storage", "Connect storage", S.servers.length, "primary"], ["share", "Cloud access", s], ["del-storage", "Disconnect", s, "danger"]] },
+    actions: s => [["add-storage", "Connect storage", S.servers.length, "primary"], ["share", "Cloud access", s && s.type !== "pbs"], ["del-storage", "Disconnect", s, "danger"]] },
   servers: {
     title: "Hosts", sub: () => S.nimbus.url && `From Nimbus at ${S.nimbus.url}. Add or remove them there.`, key: s => s.id, list: () => S.servers,
     head: ["Name", "Nodes", "VMs", "Connection"],
@@ -362,13 +362,16 @@ function nimbusDialog() {
 
 function storageDialog() {
   dialog("Connect storage", html`${select("Host", "server_id", serverOptions())}
-    ${select("Type", "type", [["nfs", "NFS export on a NAS"], ["cifs", "SMB share on a NAS or Windows"], ["dir", "Disk mounted on the Proxmox host, such as USB"]])}
+    ${select("Type", "type", [["nfs", "NFS export on a NAS"], ["cifs", "SMB share on a NAS or Windows"], ["dir", "Disk mounted on the Proxmox host, such as USB"], ["pbs", "Proxmox Backup Server, for incremental backups"]])}
     ${field("Name", "name", "", "Letters, numbers, dots and dashes. This name also shows up in Proxmox.", "required")}<div id="by-type"></div>
     <p class="hint">Proxmox writes to the storage directly. Lifeboat passes on the password but does not keep it.</p>`, "Connect", async f => {
     await api("storages", { ...Object.fromEntries(f), server_id: +f.get("server_id") }); toast("Storage connected");
   });
   const draw = () => { const t = $("#dialog [name=type]").value;
-    put($("#by-type"), t === "dir" ? field("Folder", "path", "", "This must be the mount point itself. If the disk is missing, backups fail instead of filling the system disk.", 'required placeholder="/mnt/backup"')
+    put($("#by-type"), t === "pbs" ? html`<div class="row">${field("Address", "server", "", "", 'required placeholder="10.0.0.8"')}${field("Datastore", "path", "", "", "required")}${field("Namespace", "namespace", "", "", 'placeholder="None"')}</div>
+        <div class="row">${field("User name", "username", "", "", 'required autocomplete="off" placeholder="lifeboat@pbs"')}${field("Password", "password", "", "", 'type="password" required autocomplete="off"')}</div>
+        ${field("Fingerprint of the certificate", "fingerprint", "", "On its dashboard under Show Fingerprint. Leave empty for a certificate that Proxmox already trusts.", 'autocomplete="off"')}
+        <p class="hint">Give each host its own namespace. Keep the datastore on disks outside this host, or its backups are lost with it.</p>` : t === "dir" ? field("Folder", "path", "", "This must be the mount point itself. If the disk is missing, backups fail instead of filling the system disk.", 'required placeholder="/mnt/backup"')
       : html`${field("Address of the NAS", "server", "", "", "required")}${t === "nfs" ? field("Export", "path", "", "", 'required placeholder="/volume1/backup"')
         : html`${field("Share", "path", "", "Only the share name, without slashes.", "required")}<div class="row">${field("User name", "username", "", "", 'autocomplete="off"')}${field("Password", "password", "", "", 'type="password" autocomplete="off"')}</div>${field("Domain (optional)", "domain")}`}`); };
   $("#dialog [name=type]").onchange = draw; draw();
@@ -393,7 +396,7 @@ function jobDialog(old, preset) {
     const all = !!f.get("all");
     await api("jobs" + (old ? "/" + old.id : ""), { name: f.get("name").trim(), server_id: +f.get("server_id"), storage: f.get("storage") || "", vmids: all ? null : f.getAll("vmids").map(Number),
       days: f.getAll("days").map(Number), time: f.get("time").slice(0, 5), keep: Object.fromEntries(["last", "daily", "weekly", "monthly"].map(k => [k, +f.get(k)])),
-      mode: f.get("mode"), compress: f.get("compress"), test_storage: f.get("test_storage") || null, cloud_id: +f.get("cloud_id") || null, cloud_keep: +f.get("cloud_keep") || 2, enabled: !!f.get("enabled") }, old ? "PUT" : "POST");
+      mode: f.get("mode"), compress: f.get("compress") || "zstd", test_storage: f.get("test_storage") || null, cloud_id: +f.get("cloud_id") || null, cloud_keep: +f.get("cloud_keep") || 2, enabled: !!f.get("enabled") }, old ? "PUT" : "POST");
     view = "jobs"; toast(old ? "Job saved" : "Job created");
   });
   $("#dialog").className = "wide";
@@ -401,10 +404,16 @@ function jobDialog(old, preset) {
     const sid = +$("[name=server_id]", box).value, srv = S.servers.find(s => s.id === sid);
     put($("#vm-list"), S.vms.filter(v => v.server_id === sid).map(v => check(`${v.name} (${v.vmid})`, "vmids", j.server_id === sid && j.vmids?.includes(v.vmid), v.vmid)));
     const targets = srv.storages.filter(s => s.content.includes("backup")).sort((a, b) => b.remote - a.remote);
-    put($("#job-storage"), html`${targets.length ? select("Save backups on", "storage", targets.map(s => [s.storage, storageText(s) + (s.remote ? "" : ", on the host itself")]), j.storage, "Choose storage outside the host. If the host breaks, backups on its own disks are gone too.") : html`<div class="notice" style="margin:12px 0 0">This host has no backup storage. Connect one under Storage first.</div>`}
+    put($("#job-storage"), html`${targets.length ? select("Save backups on", "storage", targets.map(s => [s.storage, storageText(s) + (s.type === "pbs" ? ", incremental" : s.remote ? "" : ", on the host itself")]), j.storage, html`<span id="storage-hint"></span>`) : html`<div class="notice" style="margin:12px 0 0">This host has no backup storage. Connect one under Storage first.</div>`}
       ${select("Restore test after each run", "test_storage", [["", "No test"], ...vmStorages(sid, "qemu").map(s => [s.storage, `Yes, restore temporarily to ${storageText(s)}`])], j.test_storage || "", "Restores one VM per run to a temporary copy without network, boots it, checks it and removes it. The VMs take turns.")}
       ${S.clouds.length ? html`<div class="row">${select("Encrypted copy to the cloud", "cloud_id", [["", "No copy"], ...S.clouds.map(c => [c.id, c.name])], j.cloud_id || "", "The storage needs cloud access, see Storage.")}${field("Copies to keep per VM", "cloud_keep", j.cloud_keep || 2, "", 'type="number" min="1" max="1000"')}</div>` : ""}`);
+    hint(); if (targets.length) $("[name=storage]", box).onchange = hint;
     pick();
+  }, hint = () => { if (!$("#storage-hint")) return;
+    const pbs = S.servers.find(s => s.id === +$("[name=server_id]", box).value).storages.find(s => s.storage === $("[name=storage]", box).value)?.type === "pbs";
+    $("#storage-hint").textContent = pbs ? "Is the backup server itself a VM on this host? Then choose the VMs and leave that one out: it cannot back up itself." : "Choose storage outside the host. If the host breaks, backups on its own disks are gone too.";
+    const cloud = $("[name=cloud_id]", box); if (cloud) { cloud.disabled = pbs; if (pbs) cloud.value = ""; }
+    $("[name=compress]", box).disabled = pbs;
   }, pick = () => { $("#vm-list").hidden = $("[name=all]", box).checked; };
   $("[name=server_id]", box).onchange = draw; box.querySelectorAll("[name=all]").forEach(r => { r.onchange = pick; }); draw();
 }

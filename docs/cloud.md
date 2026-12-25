@@ -9,7 +9,7 @@ Lifeboat encrypts every copy before it leaves your network. File names (VM ID, n
 ## Set it up
 
 1. **Cloud > Connect cloud**, with the details from the steps below. Store the **recovery key** outside your homelab: without it the copies are worthless.
-2. **Storage > Cloud access.** Proxmox does not hand out backup files, so Lifeboat reads them from the NAS over SMB. Storage that is only NFS needs an SMB share of the same folder too. This does not work for a USB disk in the host.
+2. **Storage > Cloud access.** Proxmox does not hand out backup files, so Lifeboat reads them from the NAS over SMB. Storage that is only NFS needs an SMB share of the same folder too. This does not work for a USB disk in the host or for a [backup server](incremental.md#with-a-copy-in-the-cloud).
 3. Edit the job, choose the cloud and how many copies to keep per VM.
 
 ## Get one back

@@ -243,6 +243,36 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual(self.req("DELETE", f"storages/{self.sid}/local").status_code, 409)
         self.ok("DELETE", f"storages/{self.sid}/usb")
 
+    def test_incremental(self):
+        add = dict(server_id=self.sid, type="pbs", name="pbs", server="10.0.0.8", path="main", namespace="pve1", username="lifeboat@pbs",
+                   password="hush", fingerprint=":".join(["ab"] * 32))
+        self.assertEqual(self.req("POST", "storages", **{**add, "fingerprint": "ab"}).status_code, 422)
+        self.assertEqual(self.req("POST", "storages", **{**add, "username": "lifeboat"}).status_code, 422)
+        self.ok("POST", "storages", **add)
+        self.assertEqual((self.pve.storages["pbs"]["datastore"], self.pve.storages["pbs"]["namespace"]), ("main", "pve1"))
+        self.connect_folder()
+        cloud_id = self.ok("GET", "state")["clouds"][0]["id"]
+        self.assertIn("second job", self.req("POST", "jobs", **self.job(storage="pbs", cloud_id=cloud_id)).json()["detail"])
+        jid = self.ok("POST", "jobs", **self.job(storage="pbs", vmids=[100, 110], test_storage="local-lvm"))["id"]
+        first = self.wait(self.ok("POST", f"jobs/{jid}/run")["run"])
+        self.assertEqual((first["status"], first["items"][0]["message"]), ("ok", ""), first["log"])
+        time.sleep(1.1)  # the volume is named after the second
+        again = self.wait(self.ok("POST", f"jobs/{jid}/run")["run"])
+        self.assertIn("59.41 GiB (99%)", again["items"][0]["message"])
+        for b in self.pve.backups.values():
+            b["verification"] = {"state": "failed" if b["vmid"] == 110 else "ok"}
+        points = [p for p in self.ok("GET", "state?fresh=true")["points"] if p["storage"] == "pbs"]
+        self.assertEqual({(p["vmid"], p["type"], p["incremental"], p["damaged"]) for p in points},
+                         {(100, "qemu", True, False), (110, "lxc", True, True)})
+        volid = next(p["volid"] for p in points if p["vmid"] == 100)
+        r = self.wait(self.ok("POST", "points/restore", server_id=self.sid, volid=volid, node="pve1", storage="local-lvm", new_id=300)["run"])
+        self.assertEqual(r["status"], "ok", r["log"])
+        # Another host in the same namespace would mix up the backups of equal VM IDs.
+        self.nimbus.hosts[8] = ("pve2", Proxmox())
+        self.nimbus.hosts[8][1].storages["pbs"] = dict(self.pve.storages["pbs"])
+        self.ok("GET", "state?fresh=true")
+        self.assertIn("namespace", self.req("POST", "jobs", **self.job(name="B", server_id=8, storage="pbs")).json()["detail"])
+
     def test_unreachable_host_is_reported(self):
         self.nimbus.hosts[9] = ("off", None)
         state = self.ok("GET", "state?fresh=true")
@@ -414,10 +444,10 @@ class Lifeboat(unittest.TestCase):
             state = self.ok("GET", "state")
             self.assertEqual((state["user"]["role"], state["webhook"], state["sso"]), (role, None, None))
             for method, path in every - may:
-                r = self.c.request(method, re.sub(r"{\w+}", "1", path), json={})
+                r = self.c.request(method, re.sub(r"{\w+}", "999", path), json={})
                 self.assertEqual((r.status_code, "Your role" in r.text), (403, True), (role, method, path))
             for method, path in operates & may:
-                self.assertNotEqual(self.c.request(method, re.sub(r"{\w+}", "1", path), json={}).status_code, 403, (method, path))
+                self.assertNotEqual(self.c.request(method, re.sub(r"{\w+}", "999", path), json={}).status_code, 403, (method, path))
         self.ok("POST", "points/protect", **point, on=True)
         self.assertEqual(self.req("POST", "points/protect", **point, on=False).status_code, 403)
         self.assertEqual(self.wait(self.ok("POST", f"jobs/{job}/run")["run"])["status"], "ok")

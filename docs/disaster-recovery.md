@@ -11,18 +11,21 @@ pct restore <free ID> <volume> --storage local-lvm        # container
 
 On a new host, first connect the share again: `pvesm add nfs nas-backup --server <NAS> --export <path> --content backup`.
 
+For a [backup server](incremental.md): `pvesm add pbs backup-server --server <address> --datastore <name> --namespace <namespace> --username <user> --password --fingerprint <fingerprint>`. If the backup server itself is lost but its disks are not, install it again and add the existing datastore.
+
 Keep the NAS login and the Proxmox root password somewhere outside your homelab.
 
 ## Keep outside your homelab
 
 - The root password of Proxmox
 - The address, share and login of the NAS
+- For a backup server: its address, datastore, namespace, login and fingerprint
 - The recovery key of each cloud
 - This page
 
 ## In which order
 
-1. A Proxmox host with the backup storage connected
+1. The backup server, if you use one, and a Proxmox host with the backup storage connected
 2. The domain controller and DNS
 3. Nimbus, with its database
 4. Keystone, if other apps sign in through it

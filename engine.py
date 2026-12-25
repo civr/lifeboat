@@ -105,7 +105,9 @@ def restore_points(srv, inv=None):
                         "server_id": srv["id"], "server": srv["name"], "node": node, "shared": s["shared"],
                         "storage": s["storage"], "volid": c["volid"], "vmid": vmid, "type": kind,
                         "name": note or names.get(vmid, ""), "time": c.get("ctime", 0),
-                        "size": c.get("size", 0), "protected": bool(c.get("protected"))})
+                        "size": c.get("size", 0), "protected": bool(c.get("protected")),
+                        "incremental": s["type"] == "pbs",
+                        "damaged": (c.get("verification") or {}).get("state") == "failed"})
     return sorted(points, key=lambda p: -p["time"]), errors
 
 
@@ -357,13 +359,27 @@ def backup_vm(run, pve, vm, vmid, item, storage, mode, compress, prune, **extra)
             "vmid": vmid, "storage": storage, "mode": mode, "compress": compress,
             "prune-backups": prune, "notes-template": "{{guestname}}", **extra})
         clean = wait_task(run, pve, vm["node"], upid)
-        run.end(item, "ok" if clean else "warning", "" if clean else "Finished with warnings, see the log")
+        saved = incremental(pve, vm["node"], upid)
+        run.end(item, "ok" if clean else "warning", saved if clean else "Finished with warnings, see the log")
         run.log(f"{vm['name']} ({vmid}): backup finished")
         return "ok" if clean else "warning"
     except PVEError as e:
         run.end(item, "failed", str(e))
         run.log(f"ERROR  VM {vmid}: {e}")
         return "failed"
+
+
+def incremental(pve, node, upid):
+    """What Proxmox says about reused data. Only a backup server gives this, and not for the first backup."""
+    try:
+        text = "\n".join(x.get("t", "") for x in pve.get("nodes", node, "tasks", upid, "log", limit=5000) or [])
+    except PVEError:
+        return ""  # nice to know, no reason to fail a good backup
+    found = re.search(r"reused ([\d.]+ \w+ \(\d+%\))", text)
+    if found:
+        return f"Incremental, {found[1]} was already there"
+    found = re.search(r"root\.\w+\.didx: had to backup ([\d.]+ \w+ of [\d.]+ \w+)", text)
+    return f"Incremental, {found[1]} was new" if found else ""
 
 
 def quick_backup(run, vmid, storage, protect):

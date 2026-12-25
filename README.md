@@ -5,6 +5,7 @@ Backup console for Proxmox VE, in one small Docker container. It works through *
 ![The overview of Lifeboat](docs/images/overview.png)
 
 - **Jobs** on a schedule, with retention per day, week and month, and a second try when a VM fails
+- **Incremental backups**, with Proxmox Backup Server as storage behind it
 - **Restore** as a new VM; an existing VM is never overwritten
 - **Restore tests**: boots a backup without network, checks it and removes it again
 - **Encrypted copies** in SharePoint, OneDrive for work or Google Drive
@@ -13,7 +14,7 @@ Backup console for Proxmox VE, in one small Docker container. It works through *
 - **Sign in with Keystone** or another OpenID Connect provider, with roles for administrators, operators and viewers
 - Light and dark, in exactly the look of Nimbus and Bastion
 
-Not in Lifeboat: incremental backups and restoring single files. See [How it works](docs/how-it-works.md).
+Not in Lifeboat: restoring single files. See [How it works](docs/how-it-works.md).
 
 ## Quick start
 
@@ -31,6 +32,7 @@ Open `http://<docker-host>:8090` and connect Nimbus. The steps are in [Installat
 | --- | --- |
 | [Installation](docs/installation.md) | set it up, make the first backup, update |
 | [Using Lifeboat](docs/usage.md) | work with jobs, retention, restores, tests and reports |
+| [Incremental backups](docs/incremental.md) | store only what changed |
 | [Signing in](docs/sign-in.md) | sign in with Keystone or another provider |
 | [Copies in the cloud](docs/cloud.md) | connect SharePoint, OneDrive or Google Drive |
 | [Disaster recovery](docs/disaster-recovery.md) | get everything back when Nimbus or Lifeboat is gone. **Read and practise this first.** |

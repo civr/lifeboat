@@ -42,7 +42,7 @@ class Proxmox:
             out = [{"type": "node", "node": "pve1", "status": "online", "maxmem": 64 * G, "mem": 64 * G - self.mem_free}]
             out += [{"type": g["type"], "vmid": i, "name": g["name"], "node": "pve1", "status": g["status"]} for i, g in self.guests.items()]
             out += [{"type": "storage", "storage": n, "node": "pve1", "status": "available", "plugintype": s["type"],
-                     "shared": int(s["type"] == "nfs"), "content": s["content"], "disk": s.get("used", 0), "maxdisk": s.get("total", 0)}
+                     "shared": int(s["type"] in ("nfs", "pbs")), "content": s["content"], "disk": s.get("used", 0), "maxdisk": s.get("total", 0)}
                     for n, s in self.storages.items()]
             return out
         if p == ["cluster", "nextid"]:
@@ -64,7 +64,7 @@ class Proxmox:
                 t.update(end=0, exit="interrupted by signal", work=None)
                 return None
             if p[2] == "log":
-                return [{"n": 1, "t": f"ERROR: {t['exit']}"}]
+                return [{"n": 1, "t": t.get("log") or f"ERROR: {t['exit']}"}]
             if time.time() < t["end"]:
                 return {"status": "running"}
             if t["work"]:
@@ -74,7 +74,11 @@ class Proxmox:
         if p == ["vzdump"]:
             assert set(q) <= {"vmid", "storage", "mode", "compress", "prune-backups", "notes-template", "protected"}, q
             vmid = int(q["vmid"])
-            return self.task("vzdump", vmid, lambda: self.add_backup(vmid, q["storage"], protected=int(q.get("protected", 0))))
+            earlier = any(b["vmid"] == vmid and b["volid"].startswith(q["storage"] + ":") for b in self.backups.values())
+            upid = self.task("vzdump", vmid, lambda: self.add_backup(vmid, q["storage"], protected=int(q.get("protected", 0))))
+            if earlier and self.storages[q["storage"]]["type"] == "pbs":
+                self.tasks[upid]["log"] = "INFO: backup was done incrementally, reused 59.41 GiB (99%)"
+            return upid
         if p == ["vzdump", "extractconfig"]:
             return self.backups[q["volume"]]["config"] + "\n[snap1]\nmemory: 999999\n"
         if p[0] == "storage":
@@ -133,9 +137,11 @@ class Proxmox:
         g = self.guests[vmid]
         ext = "tar.zst" if g["type"] == "lxc" else "vma.zst"
         volid = f"{storage}:backup/vzdump-{g['type']}-{vmid}-{time.strftime('%Y_%m_%d-%H_%M_%S', time.gmtime(at))}.{ext}"
+        if self.storages.get(storage, {}).get("type") == "pbs":
+            volid = f"{storage}:backup/{'ct' if g['type'] == 'lxc' else 'vm'}/{vmid}/{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at))}"
         self.backups[volid] = {"volid": volid, "vmid": vmid, "ctime": int(at), "size": size or 12 * G, "notes": g["name"], "protected": protected,
                                "config": "\n".join(f"{k}: {v}" for k, v in g["config"].items())}
-        if self.dump:  # the same files as Lifeboat sees them over the share
+        if self.dump and "/vzdump-" in volid:  # the same files as Lifeboat sees them over the share
             self.dump.mkdir(parents=True, exist_ok=True)
             (self.dump / volid.rsplit("/", 1)[1]).write_bytes(os.urandom(200_000))
         return volid

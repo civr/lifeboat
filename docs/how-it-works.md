@@ -1,13 +1,13 @@
 # How it works
 
 ```
-Browser ──> Lifeboat ──> Nimbus ──> Proxmox ──> NAS or USB disk
+Browser ──> Lifeboat ──> Nimbus ──> Proxmox ──> NAS, USB disk or backup server
                 │                                    │
                 └── cloud copies: reads over SMB <───┘
                           └── encrypts ──> SharePoint, OneDrive, Google Drive
 ```
 
-- **Proxmox makes the backups** with its own `vzdump` and writes them straight to the storage. Lifeboat only gives the orders, so any backup can also be restored without Lifeboat.
+- **Proxmox makes the backups** with its own `vzdump` and writes them straight to the storage. Lifeboat only gives the orders, so any backup can also be restored without Lifeboat. With a backup server as storage, Proxmox sends only what changed.
 - **Nimbus is the only way in.** It offers `/api/backup`, which passes on a fixed list of Proxmox calls. With the token of Lifeboat, Nimbus refuses to stop or remove a production VM, or to change one that is running.
 - **Cloud copies** are made by [rclone](https://rclone.org), inside the container.
 
@@ -27,7 +27,7 @@ Browser ──> Lifeboat ──> Nimbus ──> Proxmox ──> NAS or USB disk
 
 ## Limits
 
-- **Every backup is a full one.** Compressed, but not incremental, so it takes more space than Veeam.
+- **On a NAS or USB disk every backup is a full one.** For less space and time, use a [backup server](incremental.md) as storage. Those backups cannot be copied to a cloud.
 - **Whole VMs only.** No restore of single files, and nothing special for Active Directory or SQL. Take care with more than one domain controller: restoring an old copy next to a live one can damage the domain.
 - Roles come from groups in Keystone or another provider. There are no separate accounts in Lifeboat itself, and a role counts for all hosts.
 - Proxmox reserves some settings for `root@pam`. Restoring VMs with passthrough hardware, or containers with host folders mounted, may therefore fail through Nimbus.

@@ -31,6 +31,7 @@ Install and enable the QEMU guest agent in your VMs. Without it a restore test c
 - Change the password under **Settings**, or [sign in with Keystone](sign-in.md).
 - Turn on the **mail report** there, so that you hear about it when a backup fails.
 - Practise [disaster recovery](disaster-recovery.md) once.
+- Save space and time with [incremental backups](incremental.md).
 - Add a [copy in the cloud](cloud.md) of your most important VMs.
 
 ## Updating

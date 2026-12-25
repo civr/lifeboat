@@ -27,7 +27,7 @@ After each backup Proxmox removes what is no longer needed, per VM and per stora
 - It also counts and removes backups that were made outside Lifeboat.
 - **Protect** (under Restore points) keeps a backup out of every clean-up until you remove the protection.
 - Lifeboat refuses two jobs with different retention for the same VM on the same storage, because they would remove each other's backups.
-- Every backup is a full one, so estimate the space: size of one backup × number you keep.
+- On a NAS every backup is a full one, so estimate the space: size of one backup × number you keep. A [backup server](incremental.md) stores only the changes.
 
 ## Quick backup
 
