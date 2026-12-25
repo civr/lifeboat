@@ -152,6 +152,7 @@ class Nimbus:
 
     def __init__(self, hosts, port=0):
         self.hosts, self.down = hosts, False
+        self.shares, self.share_problem = {}, None  # the disks Nimbus carries backups to
         nimbus = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -160,6 +161,8 @@ class Nimbus:
 
             def do_POST(self):
                 self.handle_call(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+
+            do_PUT = do_POST
 
             def handle_call(self, body):
                 url = urlsplit(self.path)
@@ -174,6 +177,11 @@ class Nimbus:
                     return self.reply(404, {"detail": "This Proxmox host is not in Nimbus"})
                 if host[1] is None:
                     return self.reply(502, {"detail": f"Nimbus cannot reach {host[0]}"})
+                if self.command == "PUT" and url.path.endswith("/share"):
+                    if body["address"] and nimbus.share_problem:
+                        return self.reply(409, {"detail": nimbus.share_problem})
+                    nimbus.shares[host[0]] = body["address"]
+                    return self.reply(200, {})
                 call = body or {"method": "GET", **json.loads(parse_qs(url.query)["q"][0])}
                 params = {k: str(v) for k, v in call["params"].items()}  # Proxmox gets a form, so only text
                 host[1].calls.append((call["method"], "/".join(call["path"]), params))

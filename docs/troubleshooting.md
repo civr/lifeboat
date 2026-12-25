@@ -14,6 +14,8 @@ Start with **History**: choose the run and read its log. The log of Lifeboat its
 | Damaged | A verify job on the backup server found errors. Make a new backup and check the disks there |
 | The password no longer works after an update | An update keeps it. The log of the new container does not show the first password again, so use the one you set. If the jobs are gone too, the volume was removed (`docker compose down -v` does that) |
 | I still see an old version | The version is at the bottom of the sign-in page. Run `git pull`, `docker compose pull` and `docker compose up -d`, and check that the browser opens the right machine |
+| No way from Nimbus to … on port 445 | Allow port 445 from the machine that runs Nimbus to the machine that runs Lifeboat. Proxmox needs no rule |
+| Could not offer the disk to … | Nimbus needs SSH access to the host: check the root password under **Hosts** in Nimbus. Port 445 on the host itself must be free |
 | The disk is not shared yet | `docker compose logs disk` says why. Port 445 is taken when Samba already runs on the machine itself: `systemctl disable --now smbd` |
 | No answer from the guest agent | Install `qemu-guest-agent` in the VM, enable **QEMU Guest Agent** under Options in Proxmox, and restart the VM |
 | Not enough free space or memory for a test | Choose a storage with more room for the test. The full size of the disks counts, not the used part |

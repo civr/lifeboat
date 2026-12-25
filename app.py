@@ -402,9 +402,19 @@ def remove_storage(server_id: int, name: str):
     own = engine.own_disks()
     if own.pop(f"{server_id}|{name}", None) is not None:
         db.set_setting("own_disks", json.dumps(own))
+        carry(server_id, "", strict=False)
         disk.share(own_shares(), wait=0)  # the files stay on the disk
     engine.forget_cache()
     return {}
+
+
+def carry(server_id, address, strict=True):
+    """Proxmox is closed and cannot reach this disk itself: Nimbus offers it on the host, as 127.0.0.1."""
+    try:
+        nimbus("PUT", f"hosts/{server_id}/share", {"address": address}, timeout=60)
+    except PVEError:
+        if strict:
+            raise
 
 
 def own_shares():
@@ -414,7 +424,7 @@ def own_shares():
 class OwnDisk(BaseModel):
     server_id: int
     name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]$", max_length=60)
-    server: str = Field(pattern=r"^[\w.-]+$", max_length=200)  # this machine, as Proxmox reaches it
+    server: str = Field(pattern=r"^[A-Za-z0-9][\w.-]*$", max_length=200)  # this machine, as Nimbus reaches it
     outside: bool = False  # not on that Proxmox host, so it survives when the host breaks
 
 
@@ -431,9 +441,11 @@ def add_own_disk(body: OwnDisk):
     if not password:
         raise HTTPException(502, "The disk could not be shared. See: docker compose logs disk")
     try:
-        PVE(host).post("storage", storage=body.name, type="cifs", content="backup", server=body.server, share=share,
+        carry(host["id"], body.server)
+        PVE(host).post("storage", storage=body.name, type="cifs", content="backup", server="127.0.0.1", share=share,
                        username=disk.USER, password=password)
     except PVEError:
+        carry(host["id"], "", strict=False)
         disk.share(own_shares(), wait=0)
         raise
     db.run("INSERT OR REPLACE INTO shares (server_id,storage,host,share,folder,username,password,domain) VALUES (?,?,?,?,'',?,?,'')",

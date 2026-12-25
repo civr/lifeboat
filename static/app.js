@@ -503,7 +503,7 @@ function storageDialog() {
     else await api("storages", { ...Object.fromEntries(f), server_id: +f.get("server_id") }); toast("Storage connected");
   });
   const draw = () => { const t = $("#dialog [name=type]").value; $("#pass-hint").hidden = t === "own";
-    put($("#by-type"), t === "own" ? S.disk.total ? html`${field("Address of this machine", "server", /^[\d.]+$/.test(location.hostname) ? location.hostname : "", `As Proxmox reaches it, on port 445. The disk has ${size(S.disk.free)} free of ${size(S.disk.total)}.`, 'required placeholder="10.0.0.20"')}
+    put($("#by-type"), t === "own" ? S.disk.total ? html`${field("Address of this machine", "server", /^[\d.]+$/.test(location.hostname) ? location.hostname : "", `As Nimbus reaches it, on port 445. Proxmox itself needs no way to it. The disk has ${size(S.disk.free)} free of ${size(S.disk.total)}.`, 'required placeholder="10.0.0.20"')}
         <div style="margin-top:12px">${check("This machine and its disk are not on the Proxmox host above, so the backups survive when that host breaks", "outside", false)}</div>`
       : html`<div class="note">${S.disk.problem || "The disk is not shared yet."} On the machine that runs Lifeboat, mount the disk on <code>/mnt/backup</code>. Then, in the folder with compose.yaml:<br><code>echo COMPOSE_PROFILES=disk >> .env</code><br><code>docker compose up -d</code><br>After that, close this window and open it again.</div>` : t === "pbs" ? html`<div class="row">${field("Address", "server", "", "", 'required placeholder="10.0.0.8"')}${field("Datastore", "path", "", "", "required")}${field("Namespace", "namespace", "", "", 'placeholder="None"')}</div>
         <div class="row">${field("User name", "username", "", "", 'required autocomplete="off" placeholder="lifeboat@pbs"')}${field("Password", "password", "", "", 'type="password" required autocomplete="off"')}</div>
@@ -549,7 +549,7 @@ function jobDialog(old, preset) {
   }, hint = () => { if (!$("#storage-hint")) return;
     const pbs = S.servers.find(s => s.id === +$("[name=server_id]", box).value).storages.find(s => s.storage === $("[name=storage]", box).value)?.type === "pbs";
     const own = S.servers.find(s => s.id === +$("[name=server_id]", box).value).storages.find(s => s.storage === $("[name=storage]", box).value)?.own;
-    $("#storage-hint").textContent = own ? "Is Lifeboat itself a VM on this host? Then choose the VMs and leave that one out: it cannot back up to its own disk." : pbs ? "Is the backup server itself a VM on this host? Then choose the VMs and leave that one out: it cannot back up itself." : "Choose storage outside the host. If the host breaks, backups on its own disks are gone too.";
+    $("#storage-hint").textContent = own ? "Are Lifeboat or Nimbus VMs on this host? Then choose the VMs and leave those out: these backups pass through them, and both can hang." : pbs ? "Is the backup server itself a VM on this host? Then choose the VMs and leave that one out: it cannot back up itself." : "Choose storage outside the host. If the host breaks, backups on its own disks are gone too.";
     const cloud = $("[name=cloud_id]", box); if (cloud) { cloud.disabled = pbs; if (pbs) cloud.value = ""; }
     $("[name=compress]", box).disabled = pbs;
   }, pick = () => { $("#vm-list").hidden = $("[name=all]", box).checked; };

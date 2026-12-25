@@ -283,11 +283,16 @@ class Lifeboat(unittest.TestCase):
             disk.write("state.json", {"at": time.time(), "problem": "no disk"})
             self.assertIn("no disk", self.req("POST", "storages/own", **body).json()["detail"])
             disk.write("state.json", {"at": time.time() + 60, "shares": ["pve1-7"], "total": 9, "free": 5})
+            self.nimbus.share_problem = "No way from Nimbus to 10.0.0.20 on port 445"
+            self.assertIn("port 445", self.req("POST", "storages/own", **body).json()["detail"])
+            self.assertEqual((disk.read("want.json")["shares"], "own" in self.pve.storages), ([], False))
+            self.nimbus.share_problem = None
             self.ok("POST", "storages/own", **body)
+            self.assertEqual(self.nimbus.shares["pve1"], "10.0.0.20")
             want = disk.read("want.json")
             self.assertEqual(want["shares"], ["pve1-7"])
             made = self.pve.storages["own"]
-            self.assertEqual((made["type"], made["share"], made["server"], made["password"]), ("cifs", "pve1-7", "10.0.0.20", want["password"]))
+            self.assertEqual((made["type"], made["share"], made["server"], made["password"]), ("cifs", "pve1-7", "127.0.0.1", want["password"]))
             self.assertNotIn(want["password"], self.c.get("/api/state").text)
             self.assertEqual(self.req("POST", "storages/own", **{**body, "name": "again"}).status_code, 409)
             self.pve.add_backup(100, "own")
@@ -296,7 +301,7 @@ class Lifeboat(unittest.TestCase):
             self.assertEqual((stored["own"], stored["remote"], stored["cloud_access"]), (True, False, "disk/pve1-7"))
             self.assertFalse(next(v for v in state["vms"] if v["vmid"] == 100)["offhost"])  # it may be on that same host
             self.ok("DELETE", f"storages/{self.sid}/own")
-            self.assertEqual(disk.read("want.json")["shares"], [])
+            self.assertEqual((disk.read("want.json")["shares"], self.nimbus.shares["pve1"]), ([], ""))
             self.pve.fail["x"] = 1
             self.pve.storages["own"] = {"type": "dir", "content": "backup"}
             self.assertGreaterEqual(self.req("POST", "storages/own", **body).status_code, 400)  # the name is taken in Proxmox
