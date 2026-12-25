@@ -13,3 +13,4 @@ services:
 
 volumes:
   lifeboat-data:
+    name: lifeboat_lifeboat-data  # fixed, so that another folder or project name does not start with an empty volume
