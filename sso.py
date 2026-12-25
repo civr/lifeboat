@@ -119,11 +119,14 @@ def finish(state, code, browser):
             groups = info.get(c["claim"])
     groups = [groups] if isinstance(groups, str) else groups if isinstance(groups, list) else []
     name = claims.get("name") or claims.get("preferred_username") or claims.get("email") or claims["sub"]
+    # Keystone can also give the role itself: Groups > the group > Lifeboat.
+    given = claims.get("roles") if c["provider"] == "keystone" else None
+    given = given if isinstance(given, list) else []
     # The highest role counts. An account at the provider alone is not enough to get in.
     role = next((r for r, key in (("admin", "group"), ("operator", "operator_group"), ("viewer", "viewer_group"))
-                 if c.get(key) and c[key] in groups), None)
+                 if r in given or (c.get(key) and c[key] in groups)), None)
     if not role:
-        raise PVEError(f"{name} is not in a group that may use Lifeboat", 403)
+        raise PVEError(f"{name} has no role or group that may use Lifeboat", 403)
     return {"name": str(name), "role": role, "sub": claims["sub"], "id_token": raw}
 
 

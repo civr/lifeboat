@@ -480,6 +480,12 @@ class Lifeboat(unittest.TestCase):
         self.ok("POST", "points/protect", **point, on=True)
         self.assertEqual(self.req("POST", "points/protect", **point, on=False).status_code, 403)
         self.assertEqual(self.wait(self.ok("POST", f"jobs/{job}/run")["run"])["status"], "ok")
+        for claims, role in (({"groups": [], "roles": ["viewer"]}, "viewer"), ({"groups": ["family"], "roles": ["viewer", "admin"]}, "admin"),
+                             ({"groups": ["operators"], "roles": []}, "operator")):
+            self.assertEqual(self.sso(**claims), "/")
+            self.assertEqual(self.ok("GET", "state")["user"]["role"], role)
+        for roles in (["reader"], "admin", None):
+            self.assertIn("/?error=", self.sso(groups=[], roles=roles))
         self.assertEqual(self.sso(groups=["family", "admins"]), "/")
         self.ok("POST", "points/protect", **point, on=False)
 

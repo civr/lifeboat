@@ -20,6 +20,12 @@ Lifeboat supports OpenID Connect. Set it up under **Settings › Security › Si
 
 **Address of Lifeboat** must be the address in your browser, including `https://` and a port if you use one. If it differs from what Keystone has, Keystone refuses the sign-in.
 
+### Give roles in Keystone
+
+Instead of group names you can give the role itself. In Keystone, open Lifeboat under **Applications**, enter `admin, operator, viewer` under **Roles in this app** and save. Then choose a role for Lifeboat with each group under **Groups**. This works next to the groups below; the highest role counts.
+
+Lifeboat keeps no list of people, so there is nothing to synchronise: every sign-in takes the role from Keystone.
+
 ## Without a click
 
 With **Go straight to the provider** on, which is the standard, opening Lifeboat signs you in through Keystone by itself, also from its tile there. After signing out you stay on the sign-in page. For the password, open `https://<lifeboat>/?choose`.
@@ -30,7 +36,7 @@ Choose **Another OpenID Connect provider** and register Lifeboat there as a web 
 
 ## Who gets in
 
-Only members of a group that you enter. The group decides the role:
+Only people with a role from Keystone, or members of a group that you enter. That decides what they may do:
 
 | | Viewer | Operator | Administrator |
 |---|---|---|---|
