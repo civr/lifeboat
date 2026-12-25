@@ -8,6 +8,7 @@ Backup console for Proxmox VE, in one small Docker container. It works through *
 - **Incremental backups**, with Proxmox Backup Server as storage behind it
 - **Restore** as a new VM; an existing VM is never overwritten
 - **Restore tests**: boots a backup without network, checks it and removes it again
+- **A disk of the machine that runs Lifeboat** as backup storage, next to a NAS or USB disk
 - **Encrypted copies** in SharePoint, OneDrive for work or Google Drive
 - **Quick backup** of one VM, and restore points that no clean-up may touch
 - **Reports** by mail, and a webhook for Home Assistant
@@ -33,6 +34,7 @@ Open `http://<docker-host>:8090` and connect Nimbus. The steps are in [Installat
 | --- | --- |
 | [Installation](docs/installation.md) | set it up, make the first backup, update |
 | [Using Lifeboat](docs/usage.md) | work with jobs, retention, restores, tests and reports |
+| [A disk of this machine](docs/own-disk.md) | use a second disk of the Lifeboat server |
 | [Incremental backups](docs/incremental.md) | store only what changed |
 | [Signing in](docs/sign-in.md) | sign in with Keystone or another provider |
 | [Copies in the cloud](docs/cloud.md) | connect SharePoint, OneDrive or Google Drive |

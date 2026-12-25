@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 import app as web  # noqa: E402
 import cloud  # noqa: E402
 import db  # noqa: E402
+import disk  # noqa: E402
 import engine  # noqa: E402
 import look  # noqa: E402
 import sso  # noqa: E402
@@ -275,6 +276,32 @@ class Lifeboat(unittest.TestCase):
         self.ok("GET", "state?fresh=true")
         self.assertIn("namespace", self.req("POST", "jobs", **self.job(name="B", server_id=8, storage="pbs")).json()["detail"])
 
+    def test_own_disk(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(disk, "CONF", Path(folder)):
+            body = dict(server_id=self.sid, name="own", server="10.0.0.20")
+            self.assertIn("not shared yet", self.req("POST", "storages/own", **body).json()["detail"])
+            disk.write("state.json", {"at": time.time(), "problem": "no disk"})
+            self.assertIn("no disk", self.req("POST", "storages/own", **body).json()["detail"])
+            disk.write("state.json", {"at": time.time() + 60, "shares": ["pve1-7"], "total": 9, "free": 5})
+            self.ok("POST", "storages/own", **body)
+            want = disk.read("want.json")
+            self.assertEqual(want["shares"], ["pve1-7"])
+            made = self.pve.storages["own"]
+            self.assertEqual((made["type"], made["share"], made["server"], made["password"]), ("cifs", "pve1-7", "10.0.0.20", want["password"]))
+            self.assertNotIn(want["password"], self.c.get("/api/state").text)
+            self.assertEqual(self.req("POST", "storages/own", **{**body, "name": "again"}).status_code, 409)
+            self.pve.add_backup(100, "own")
+            state = self.ok("GET", "state?fresh=true")
+            stored = next(s for s in state["servers"][0]["storages"] if s["storage"] == "own")
+            self.assertEqual((stored["own"], stored["remote"], stored["cloud_access"]), (True, False, "disk/pve1-7"))
+            self.assertFalse(next(v for v in state["vms"] if v["vmid"] == 100)["offhost"])  # it may be on that same host
+            self.ok("DELETE", f"storages/{self.sid}/own")
+            self.assertEqual(disk.read("want.json")["shares"], [])
+            self.pve.fail["x"] = 1
+            self.pve.storages["own"] = {"type": "dir", "content": "backup"}
+            self.assertGreaterEqual(self.req("POST", "storages/own", **body).status_code, 400)  # the name is taken in Proxmox
+            self.assertEqual(disk.read("want.json")["shares"], [])
+
     def test_unreachable_host_is_reported(self):
         self.nimbus.hosts[9] = ("off", None)
         state = self.ok("GET", "state?fresh=true")
@@ -474,7 +501,9 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual(style["accent"], "#57990d")
         self.c.cookies.clear()  # the sign-in page shows it, so nobody has to be signed in
         self.assertEqual((self.c.get(style["logo"]).content, self.c.get(style["photo"]).headers["content-type"]), (svg, "image/png"))
-        self.assertIn("--primary:#57990d", self.c.get("/").text)
+        page = self.c.get("/").text
+        self.assertIn("--primary:#57990d", page)
+        self.assertEqual(page.count(f"?v={web.ASSETS}"), 4)
         self.assertIn("#57990d", self.c.get("/icon.svg").text)
         self.ok("POST", "login", password="test-password")
         bastion["/api/branding"] = json.dumps({"accent": "red;}", "logoUrl": away, "backgroundUrl": ""}).encode()

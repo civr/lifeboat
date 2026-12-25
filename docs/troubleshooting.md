@@ -13,6 +13,8 @@ Start with **History**: choose the run and read its log. The log of Lifeboat its
 | permission check failed, or old backups on the backup server stay | Give the user there the role **DatastorePowerUser** |
 | Damaged | A verify job on the backup server found errors. Make a new backup and check the disks there |
 | The password no longer works after an update | An update keeps it. The log of the new container does not show the first password again, so use the one you set. If the jobs are gone too, the volume was removed (`docker compose down -v` does that) |
+| I still see an old version | The version is at the bottom of the sign-in page. Run `git pull`, `docker compose pull` and `docker compose up -d`, and check that the browser opens the right machine |
+| The disk is not shared yet | `docker compose logs disk` says why. Port 445 is taken when Samba already runs on the machine itself: `systemctl disable --now smbd` |
 | No answer from the guest agent | Install `qemu-guest-agent` in the VM, enable **QEMU Guest Agent** under Options in Proxmox, and restart the VM |
 | Not enough free space or memory for a test | Choose a storage with more room for the test. The full size of the disks counts, not the used part |
 | Temporary VM was not removed | Look in Proxmox for `restore-test-…` and remove it by hand |

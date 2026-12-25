@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import html
 import json
+import os
 import re
 import secrets
 import smtplib
@@ -20,11 +21,15 @@ from pydantic import BaseModel, Field, field_validator
 
 import cloud as clouds
 import db
+import disk
 import engine
 import look
 import sso
 from pve import PVE, PVEError, nimbus
 
+VERSION = os.environ.get("LIFEBOAT_VERSION") or "own build"
+# In the addresses of the scripts and styles, so that no browser or proxy keeps showing those of an older version.
+ASSETS = hashlib.sha256(b"".join(f.read_bytes() for f in sorted((Path(__file__).parent / "static").iterdir()))).hexdigest()[:12]
 SESSION_HOURS = 12
 ROLES = ["viewer", "operator", "admin"]  # each may also do what the ones before it may
 sessions = {}  # hashed cookie -> who, which role and until when; a restart signs everyone out
@@ -274,9 +279,10 @@ def state(fresh: bool = False, session: dict = Depends(signed_in)):
             mine = [j for j in jobs if j["enabled"] and j["server_id"] == s["id"]
                     and (j["vmids"] is None or v["vmid"] in j["vmids"])]
             p = newest.get(v["vmid"])
-            offhost = any(q["vmid"] == v["vmid"] and q["storage"] in remote for q in s["points"])
+            in_cloud = (clouds.slug(s["name"]), v["vmid"]) in copied
+            offhost = in_cloud or any(q["vmid"] == v["vmid"] and q["storage"] in remote for q in s["points"])
             vms.append({**v, "server_id": s["id"], "server": s["name"], "last": p and p["time"], "offhost": offhost,
-                        "cloud": (clouds.slug(s["name"]), v["vmid"]) in copied,
+                        "cloud": in_cloud,
                         "jobs": [j["name"] for j in mine], "protection": vm_status(p, mine),
                         "test": tests.get((s["id"], v["vmid"]))})
         for x in s["storages"]:
@@ -291,7 +297,7 @@ def state(fresh: bool = False, session: dict = Depends(signed_in)):
             "sso": sso_settings() if manages else None, "webhook": db.setting("webhook") if manages else None,
             "mail": mail_settings() if manages else None, "copies": copies,
             "clouds": [{**c, **cloud_details(c)} for c in db.rows("SELECT id,name,type,settings,upload_limit,synced FROM clouds ORDER BY name")],
-            "today": time.time(), "days": engine.backups_per_day(),
+            "today": time.time(), "disk": disk.state(), "days": engine.backups_per_day(),
             "nimbus": {"url": db.setting("nimbus_url"), "problem": data["problem"]}}
 
 
@@ -389,6 +395,47 @@ def remove_storage(server_id: int, name: str):
     if pve.get("storage", name).get("content") != "backup":
         raise HTTPException(409, "This storage is also used for other things than backups. Remove it in Proxmox.")
     pve.delete("storage", name)
+    db.run("DELETE FROM shares WHERE server_id=? AND storage=?", server_id, name)
+    own = engine.own_disks()
+    if own.pop(f"{server_id}|{name}", None) is not None:
+        db.set_setting("own_disks", json.dumps(own))
+        disk.share(own_shares(), wait=0)  # the files stay on the disk
+    engine.forget_cache()
+    return {}
+
+
+def own_shares():
+    return [r["share"] for r in db.rows("SELECT share FROM shares WHERE host=?", disk.HOST)]
+
+
+class OwnDisk(BaseModel):
+    server_id: int
+    name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]$", max_length=60)
+    server: str = Field(pattern=r"^[\w.-]+$", max_length=200)  # this machine, as Proxmox reaches it
+    outside: bool = False  # not on that Proxmox host, so it survives when the host breaks
+
+
+@app.post("/api/storages/own", dependencies=admin)
+def add_own_disk(body: OwnDisk):
+    host, now = engine.server(body.server_id), disk.state()
+    if not now or now.get("problem"):
+        raise HTTPException(409, now.get("problem") or "The disk is not shared yet. Follow the steps above first.")
+    # A folder per host: two hosts in one folder would mix up VMs with the same ID.
+    share = f"{clouds.slug(host['name'])}-{host['id']}"
+    if share in own_shares():
+        raise HTTPException(409, "This host already uses the disk")
+    password = disk.share([*own_shares(), share])
+    if not password:
+        raise HTTPException(502, "The disk could not be shared. See: docker compose logs disk")
+    try:
+        PVE(host).post("storage", storage=body.name, type="cifs", content="backup", server=body.server, share=share,
+                       username=disk.USER, password=password)
+    except PVEError:
+        disk.share(own_shares(), wait=0)
+        raise
+    db.run("INSERT OR REPLACE INTO shares (server_id,storage,host,share,folder,username,password,domain) VALUES (?,?,?,?,'',?,?,'')",
+           host["id"], body.name, disk.HOST, share, disk.USER, password)
+    db.set_setting("own_disks", json.dumps({**engine.own_disks(), f"{host['id']}|{body.name}": body.outside}))
     engine.forget_cache()
     return {}
 
@@ -819,8 +866,9 @@ def page(name: str = "index.html"):
     if name == "icon.svg":
         return Response(file.read_text().replace(look.ACCENT, look.get()["accent"]), media_type="image/svg+xml")
     if name == "index.html":  # with the house style in it, so that nothing changes colour while loading
-        style = look.public()
-        return Response(file.read_text().replace("</head>", f"<style>:root{{--primary:{style['accent']}}}</style>\n</head>")
+        style = {**look.public(), "version": VERSION}
+        text = re.sub(r'"((?:app|icons)\.js|style\.css|icon\.svg)"', rf'"\1?v={ASSETS}"', file.read_text())
+        return Response(text.replace("</head>", f"<style>:root{{--primary:{style['accent']}}}</style>\n</head>")
                         .replace("<body>", f'<body data-look="{html.escape(json.dumps(style))}">'), media_type="text/html")
     return FileResponse(file)
 

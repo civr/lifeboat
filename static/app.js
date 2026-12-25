@@ -206,7 +206,7 @@ const VIEWS = {
     cells: s => [html`<div class="named">${icon("storage")}<span>${s.storage}</span></div>`, s.type.toUpperCase(), s.server,
       s.total ? html`<div class="bar"><i class="${s.used / s.total > .9 ? "full" : ""}" style="width:${Math.round(s.used / s.total * 100)}%"></i></div><div class="sub">${size(s.used)} of ${size(s.total)}</div>` : "–",
       s.total ? size(s.total - s.used) : "–", s.cloud_access || "Not set",
-      !s.available ? html`<span class="tag bad">Not available</span>` : s.type === "pbs" ? html`<span class="tag ok">Incremental</span>` : s.remote ? html`<span class="tag ok">Separate from host</span>` : html`<span class="tag warn">On the host itself</span>`],
+      !s.available ? html`<span class="tag bad">Not available</span>` : s.type === "pbs" ? html`<span class="tag ok">Incremental</span>` : s.own && !s.remote ? html`<span class="tag warn">Disk of Lifeboat</span>` : s.remote ? html`<span class="tag ok">Separate from host</span>` : html`<span class="tag warn">On the host itself</span>`],
     empty: () => S.servers.length ? "No backup storage yet. Connect a NAS share or a USB disk." : VIEWS.servers.empty(),
     actions: s => [["add-storage", "Connect storage", S.servers.length, "primary"], ["share", "Cloud access", s && s.type !== "pbs"], ["del-storage", "Disconnect", s, "danger"]] },
   servers: {
@@ -266,7 +266,7 @@ function render() {
     <button class="topbar-menu" data-act="user" aria-haspopup="menu" aria-expanded="${open === "user"}"><span class="avatar" aria-hidden="true">${initials(S.user.name)}</span><span class="who"><b>${S.user.name}</b><small>${ROLE[S.user.role]}</small></span>${icon("down", "", 12)}</button>
     ${open === "user" ? html`<div class="menu ${still}" role="menu">${isAdmin() ? html`<button role="menuitem" data-view="settings">${icon("settings", "", 14)}Settings</button><hr>` : ""}<button role="menuitem" class="red" data-act="logout">${icon("out", "", 14)}Sign out</button></div>` : ""}`);
   const running = S.runs.filter(active).length, day = Date.now() / 1000 - 86400, failed = S.runs.filter(r => r.status === "failed" && r.finished > day).length;
-  swap($(".app-footer"), html`<button data-act="tasks" aria-expanded="${open === "tasks"}"><b>Recent tasks</b><span>Running: <i class="${running ? "run" : ""}">${running}</i></span><span>Error: <i class="${failed ? "bad" : ""}">${failed}</i></span>${icon("down", "", 12)}</button><small>Powered by Willems Consultancy</small>`);
+  swap($(".app-footer"), html`<button data-act="tasks" aria-expanded="${open === "tasks"}"><b>Recent tasks</b><span>Running: <i class="${running ? "run" : ""}">${running}</i></span><span>Error: <i class="${failed ? "bad" : ""}">${failed}</i></span>${icon("down", "", 12)}</button><small>${L.version} · Powered by Willems Consultancy</small>`);
   const tasks = $(".tasks");
   tasks.hidden = open !== "tasks";
   if (!tasks.hidden) put(tasks, html`<h2>Recent tasks</h2>${S.runs.length ? html`<table><thead><tr><th>Task<th>Type<th>Started<th>Duration<th>Status</tr></thead><tbody>${S.runs.slice(0, 20).map(r =>
@@ -325,7 +325,7 @@ document.addEventListener("load", e => {
   const tone = !n || n > w * h * .9 || colour > n * .15 ? "" : sum / n > 220 ? "white" : sum / n < 40 ? "dark" : "";
   img.parentElement.className = `logo ${img.naturalWidth > img.naturalHeight * 2 ? "wide" : ""} ${tone}`;
 }, true);
-function wear(look) { L = look; document.documentElement.style.setProperty("--primary", L.accent); if ($(".brand")) put($(".brand"), brandName(36)); $("link[rel=icon]").href = "icon.svg?v=" + L.accent.slice(1); }
+function wear(look) { L = { ...L, ...look }; document.documentElement.style.setProperty("--primary", L.accent); if ($(".brand")) put($(".brand"), brandName(36)); $("link[rel=icon]").href = "icon.svg?v=" + L.accent.slice(1); }
 
 const initials = n => { const p = n.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return (p.length > 1 ? p[0][0] + p[1][0] : (p[0] || "?").slice(0, 2)).toUpperCase(); };
 const SUN_MOON = () => new Safe(`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${dark()
@@ -338,7 +338,7 @@ function showLogin() {
   notes = [];
   put($("#app"), html`<main class="signin" ${L.photo ? new Safe(`style="background-image:url('${esc(L.photo)}')"`) : ""}><div class="signin-box">
     <section class="intro"><div class="signin-brand">${brandName(28)}</div><h1>Welcome to Lifeboat</h1><p>Here you back up your virtual machines and get them back when something breaks. Sign in to see how they are doing.</p></section>
-    <section class="signin-panel"></section></div><span class="powered">Powered by Willems Consultancy</span></main>`);
+    <section class="signin-panel"></section></div><span class="powered">Powered by Willems Consultancy · ${L.version}</span></main>`);
   api("sso").catch(() => ({})).then(({ name }) => {
     const panel = $(".signin-panel");
     if (!panel) return;
@@ -437,13 +437,16 @@ function nimbusDialog() {
 
 function storageDialog() {
   dialog("Connect storage", html`${select("Host", "server_id", serverOptions())}
-    ${select("Type", "type", [["nfs", "NFS export on a NAS"], ["cifs", "SMB share on a NAS or Windows"], ["dir", "Disk mounted on the Proxmox host, such as USB"], ["pbs", "Proxmox Backup Server, for incremental backups"]])}
+    ${select("Type", "type", [["nfs", "NFS export on a NAS"], ["cifs", "SMB share on a NAS or Windows"], ["dir", "Disk mounted on the Proxmox host, such as USB"], ["pbs", "Proxmox Backup Server, for incremental backups"], ["own", "Disk of the machine that runs Lifeboat"]], S.disk.total ? "own" : "")}
     ${field("Name", "name", "", "Letters, numbers, dots and dashes. This name also shows up in Proxmox.", "required")}<div id="by-type"></div>
-    <p class="hint">Proxmox writes to the storage directly. Lifeboat passes on the password but does not keep it.</p>`, "Connect", async f => {
-    await api("storages", { ...Object.fromEntries(f), server_id: +f.get("server_id") }); toast("Storage connected");
+    <p class="hint" id="pass-hint">Proxmox writes to the storage directly. Lifeboat passes on the password but does not keep it.</p>`, "Connect", async f => {
+    if (f.get("type") === "own") await api("storages/own", { server_id: +f.get("server_id"), name: f.get("name"), server: f.get("server") || "", outside: !!f.get("outside") });
+    else await api("storages", { ...Object.fromEntries(f), server_id: +f.get("server_id") }); toast("Storage connected");
   });
-  const draw = () => { const t = $("#dialog [name=type]").value;
-    put($("#by-type"), t === "pbs" ? html`<div class="row">${field("Address", "server", "", "", 'required placeholder="10.0.0.8"')}${field("Datastore", "path", "", "", "required")}${field("Namespace", "namespace", "", "", 'placeholder="None"')}</div>
+  const draw = () => { const t = $("#dialog [name=type]").value; $("#pass-hint").hidden = t === "own";
+    put($("#by-type"), t === "own" ? S.disk.total ? html`${field("Address of this machine", "server", /^[\d.]+$/.test(location.hostname) ? location.hostname : "", `As Proxmox reaches it, on port 445. The disk has ${size(S.disk.free)} free of ${size(S.disk.total)}.`, 'required placeholder="10.0.0.20"')}
+        <div style="margin-top:12px">${check("This machine and its disk are not on the Proxmox host above, so the backups survive when that host breaks", "outside", false)}</div>`
+      : html`<div class="note">${S.disk.problem || "The disk is not shared yet."} On the machine that runs Lifeboat, mount the disk on <code>/mnt/backup</code>. Then, in the folder with compose.yaml:<br><code>echo COMPOSE_PROFILES=disk >> .env</code><br><code>docker compose up -d</code><br>After that, close this window and open it again.</div>` : t === "pbs" ? html`<div class="row">${field("Address", "server", "", "", 'required placeholder="10.0.0.8"')}${field("Datastore", "path", "", "", "required")}${field("Namespace", "namespace", "", "", 'placeholder="None"')}</div>
         <div class="row">${field("User name", "username", "", "", 'required autocomplete="off" placeholder="lifeboat@pbs"')}${field("Password", "password", "", "", 'type="password" required autocomplete="off"')}</div>
         ${field("Fingerprint of the certificate", "fingerprint", "", "On its dashboard under Show Fingerprint. Leave empty for a certificate that Proxmox already trusts.", 'autocomplete="off"')}
         <p class="hint">Give each host its own namespace. Keep the datastore on disks outside this host, or its backups are lost with it.</p>` : t === "dir" ? field("Folder", "path", "", "This must be the mount point itself. If the disk is missing, backups fail instead of filling the system disk.", 'required placeholder="/mnt/backup"')
@@ -486,7 +489,8 @@ function jobDialog(old, preset) {
     pick();
   }, hint = () => { if (!$("#storage-hint")) return;
     const pbs = S.servers.find(s => s.id === +$("[name=server_id]", box).value).storages.find(s => s.storage === $("[name=storage]", box).value)?.type === "pbs";
-    $("#storage-hint").textContent = pbs ? "Is the backup server itself a VM on this host? Then choose the VMs and leave that one out: it cannot back up itself." : "Choose storage outside the host. If the host breaks, backups on its own disks are gone too.";
+    const own = S.servers.find(s => s.id === +$("[name=server_id]", box).value).storages.find(s => s.storage === $("[name=storage]", box).value)?.own;
+    $("#storage-hint").textContent = own ? "Is Lifeboat itself a VM on this host? Then choose the VMs and leave that one out: it cannot back up to its own disk." : pbs ? "Is the backup server itself a VM on this host? Then choose the VMs and leave that one out: it cannot back up itself." : "Choose storage outside the host. If the host breaks, backups on its own disks are gone too.";
     const cloud = $("[name=cloud_id]", box); if (cloud) { cloud.disabled = pbs; if (pbs) cloud.value = ""; }
     $("[name=compress]", box).disabled = pbs;
   }, pick = () => { $("#vm-list").hidden = $("[name=all]", box).checked; };

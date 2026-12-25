@@ -6,6 +6,7 @@ Python with FastAPI and SQLite, and a console in plain JavaScript without a buil
 | --- | --- |
 | `app.py` | Web server, sign-in and API |
 | `sso.py` | Sign-in with OpenID Connect |
+| `disk.py` | Shares a disk of this machine with Proxmox, in a container of its own |
 | `look.py` | House style: accent, logo and photo, copied from Bastion or Nimbus |
 | `engine.py` | Schedule, backups, restores, restore tests, reports |
 | `cloud.py` | Cloud copies with rclone |

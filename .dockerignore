@@ -2,3 +2,4 @@ __pycache__
 test_lifeboat.py
 mock_nimbus.py
 docs
+.github

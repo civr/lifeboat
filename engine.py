@@ -56,6 +56,11 @@ def sync_hosts():
                     [h["id"] for h in hosts])
 
 
+def own_disks():
+    """Storages on a disk of the machine that runs Lifeboat: is it outside the Proxmox host that uses it?"""
+    return json.loads(setting("own_disks", "{}"))
+
+
 def inventory(srv):
     """VMs, storages and nodes of one server (or cluster)."""
     vms, storages, nodes = [], {}, {}
@@ -75,8 +80,11 @@ def inventory(srv):
             if r.get("status") == "available":
                 s["available"] = True
                 s["used"], s["total"] = r.get("disk") or 0, r.get("maxdisk") or 0
+    own = own_disks()
     for s in storages.values():
-        s["remote"] = s["type"] in REMOTE_TYPES
+        outside = own.get(f"{srv['id']}|{s['storage']}")
+        s["own"] = outside is not None
+        s["remote"] = outside if s["own"] else s["type"] in REMOTE_TYPES
     return {"vms": sorted(vms, key=lambda v: v["vmid"]), "nodes": nodes,
             "storages": sorted(storages.values(), key=lambda s: s["storage"])}
 

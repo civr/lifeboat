@@ -10,7 +10,25 @@ services:
       TZ: Europe/Amsterdam
     volumes:
       - lifeboat-data:/data
+      - disk-config:/disk
+
+  # Optional: shares a disk of this machine with Proxmox, as backup storage. Mount the disk on /mnt/backup and
+  # put COMPOSE_PROFILES=disk in the file .env. See docs/own-disk.md.
+  disk:
+    profiles: [disk]
+    image: ghcr.io/civr/lifeboat:latest
+    container_name: lifeboat-disk
+    command: python disk.py
+    user: root
+    healthcheck: {disable: true}
+    restart: unless-stopped
+    ports:
+      - "445:445"
+    volumes:
+      - disk-config:/disk
+      - ${LIFEBOAT_DISK:-/mnt/backup}:/backup
 
 volumes:
+  disk-config:
   lifeboat-data:
     name: lifeboat_lifeboat-data  # fixed, so that another folder or project name does not start with an empty volume

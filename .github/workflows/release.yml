@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: docker build -t "$IMAGE:latest" --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" .
+      - run: docker build -t "$IMAGE:latest" --build-arg "VERSION=${GITHUB_SHA::7}" --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" .
       - name: Tests, inside the image that is published
         run: |
           docker run --rm --user root -v "$PWD:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 "$IMAGE:latest" \
@@ -30,6 +30,19 @@ jobs:
           curl -fsS http://127.0.0.1:8090/ | grep -q data-look
           docker compose up -d --no-build --force-recreate --wait --wait-timeout 90
           ! docker compose logs lifeboat | grep "Lifeboat password"
+      - name: A disk of this machine can be shared, and only when it really is a separate disk
+        run: |
+          sudo mkdir -p /mnt/backup
+          export COMPOSE_PROFILES=disk
+          docker compose up -d --no-build disk
+          sleep 5
+          docker compose logs disk | grep "no separate disk"
+          docker compose rm -sf disk
+          sudo mount -t tmpfs tmpfs /mnt/backup
+          docker compose up -d --no-build disk
+          docker compose exec -T lifeboat python -c "import disk; p = disk.share(['pve1-1'], 60); assert p; open('/tmp/p', 'w').write(p)"
+          docker compose exec -T lifeboat sh -c 'echo hello > /tmp/f && rclone copy /tmp/f :smb:pve1-1/dump --smb-host disk --smb-user lifeboat --smb-pass "$(rclone obscure "$(cat /tmp/p)")"'
+          sudo grep hello /mnt/backup/pve1-1/dump/f
       - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - run: |
           docker tag "$IMAGE:latest" "$IMAGE:sha-${GITHUB_SHA::7}"
