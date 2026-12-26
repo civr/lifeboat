@@ -20,6 +20,9 @@ Start with **History**: choose the run and read its log. The log of Lifeboat its
 | No answer from the guest agent | Install `qemu-guest-agent` in the VM, enable **QEMU Guest Agent** under Options in Proxmox, and restart the VM |
 | Not enough free space or memory for a test | Choose a storage with more room for the test. The full size of the disks counts, not the used part |
 | Temporary VM was not removed | Look in Proxmox for `restore-test-…` and remove it by hand |
+| A run does not stop | Choose **Stop** and then **Force kill** under **History** or **Jobs** |
+| The task cannot be killed | It waits for a NAS or disk that does not answer; nothing can end it before that is back. Look at that storage first, otherwise restart the host. Other jobs already go on |
+| VM is locked (backup) | Open the VM in Nimbus and choose **More Actions › Unlock VM**, once no backup of it runs |
 | Interrupted by a restart | Lifeboat stopped during the run. The backup itself may have finished; look under Restore points |
 | Cannot open the share | Check the login and the share name. The account needs read access, and write access to bring copies back |
 | There is no folder 'dump' there | Enter the folder that holds `dump`. Proxmox makes `dump` with the first backup |

@@ -21,6 +21,7 @@ from pve import PVE, PVEError, nimbus
 TZ = ZoneInfo(os.environ.get("TZ") or "Europe/Amsterdam")
 POLL = float(os.environ.get("LIFEBOAT_POLL", "3"))
 OFFLINE_LIMIT = 600  # seconds a host may be unreachable before a running task counts as failed
+KILL_LIMIT = float(os.environ.get("LIFEBOAT_KILL_LIMIT", "60"))
 AGENT_LIMIT = float(os.environ.get("LIFEBOAT_AGENT_LIMIT", "300"))
 TEST_PREFIX = "restore-test-"
 RETRY_WAIT = float(os.environ.get("LIFEBOAT_RETRY_WAIT", "600"))
@@ -28,7 +29,8 @@ REMOTE_TYPES = {"nfs", "cifs", "pbs", "cephfs", "glusterfs"}
 DISK = re.compile(r"^(scsi|virtio|sata|ide|efidisk|tpmstate|rootfs|mp)\d*$")
 
 locks = defaultdict(threading.Lock)  # one run at a time per server, and one copy at a time per cloud
-cancelled = set()
+cancelled = set()  # runs that must stop
+killed = set()  # and those of which the task in Proxmox does not listen to that
 
 
 class Cancelled(Exception):
@@ -256,26 +258,30 @@ def start(kind, title, server_id, work, *args, job_id=None, lock=None):
 
 
 def _run(run, title, work, args, lock):
-    status = "failed"
-    with locks[lock]:
-        try:
-            run.check()
-            execute("UPDATE runs SET status='running', started=? WHERE id=?", time.time(), run.id)
-            status = work(run, *args)
-        except Cancelled:
-            status = "cancelled"
-            run.log("Stopped by user")
-        except PVEError as e:
-            run.log(f"ERROR  {e}")
-        except Exception as e:
-            run.log(f"ERROR  Unexpected problem in Lifeboat: {e!r}")
-        finally:
-            cancelled.discard(run.id)
-            left = "cancelled" if status == "cancelled" else "failed"
-            execute("UPDATE items SET status=?, finished=? WHERE run_id=? AND status IN ('pending','running')",
-                    left, time.time(), run.id)
-            execute("UPDATE runs SET status=?, finished=? WHERE id=?", status, time.time(), run.id)
-            forget_cache()
+    status, held = "failed", False
+    try:
+        while not (held := locks[lock].acquire(timeout=1)):
+            run.check()  # a waiting run can be stopped too, also when the one before it is stuck
+        run.check()
+        execute("UPDATE runs SET status='running', started=? WHERE id=?", time.time(), run.id)
+        status = work(run, *args)
+    except Cancelled:
+        status = "cancelled"
+        run.log("Stopped by user")
+    except PVEError as e:
+        run.log(f"ERROR  {e}")
+    except Exception as e:
+        run.log(f"ERROR  Unexpected problem in Lifeboat: {e!r}")
+    finally:
+        cancelled.discard(run.id)
+        killed.discard(run.id)
+        left = "cancelled" if status == "cancelled" else "failed"
+        execute("UPDATE items SET status=?, finished=? WHERE run_id=? AND status IN ('pending','running')",
+                left, time.time(), run.id)
+        execute("UPDATE runs SET status=?, finished=? WHERE id=?", status, time.time(), run.id)
+        forget_cache()
+        if held:
+            locks[lock].release()
     if status != "cancelled":
         notify(run.id, title, status)
 
@@ -354,7 +360,7 @@ def show_progress(run, pve, node, upid, item, began):
 
 def wait_task(run, pve, node, upid, cancellable=True, item=None):
     """Waits for a Proxmox task. Returns True when clean, False when it finished with warnings."""
-    offline_since, stopping, began = None, False, time.time()
+    offline_since, stopping, began, let_go = None, False, time.time(), None
     while True:
         try:
             state = pve.get("nodes", node, "tasks", upid, "status")
@@ -370,8 +376,17 @@ def wait_task(run, pve, node, upid, cancellable=True, item=None):
         if item:
             show_progress(run, pve, node, upid, item, began)
         if cancellable and not stopping and run.id in cancelled:
-            pve.delete("nodes", node, "tasks", upid)
             stopping = True
+            try:
+                pve.delete("nodes", node, "tasks", upid)
+            except PVEError as e:
+                run.log(f"WARNING  Proxmox did not stop the task: {e}")
+        if stopping and not let_go and run.id in killed:
+            kill(run, node, upid)
+            let_go = time.time() + KILL_LIMIT
+        if let_go and time.time() > let_go:
+            run.log("WARNING  Proxmox still shows the task as running. Lifeboat no longer waits for it")
+            break
         time.sleep(POLL)
     if item:
         execute("UPDATE items SET message='', stats='{}' WHERE id=?", item)  # whatever follows is not at 100%
@@ -389,6 +404,16 @@ def wait_task(run, pve, node, upid, cancellable=True, item=None):
     if result.startswith("WARNINGS"):
         return False
     raise PVEError(result, 500)
+
+
+def kill(run, node, upid):
+    """Nimbus ends the process on the host itself, and unlocks the VM."""
+    try:
+        gone = nimbus("POST", f"hosts/{run.server_id}/kill", {"node": node, "upid": upid}, timeout=150)["gone"]
+        run.log("The task was killed on the host" if gone else
+                "WARNING  The task cannot be killed: it waits for a disk or a share that does not answer. Look at that storage, or restart the host")
+    except PVEError as e:
+        run.log(f"WARNING  {e}")
 
 
 # ---------- backup ----------
@@ -427,6 +452,15 @@ def backup_vm(run, pve, vm, vmid, item, storage, mode, compress, prune, **extra)
         run.end(item, "failed", str(e))
         run.log(f"ERROR  VM {vmid}: {e}")
         return "failed"
+    except Cancelled:
+        share = run.id in killed and row("SELECT * FROM shares WHERE server_id=? AND storage=?", run.server_id, storage)
+        if share:
+            # Proxmox removes its half file itself, but not when it was killed.
+            try:
+                clouds.ask(clouds.share_env(share), "delete", clouds.share_path(share), "--include", f"vzdump-*-{vmid}-*.dat", timeout=60)
+            except (PVEError, OSError) as e:
+                run.log(f"WARNING  A half backup file may be left on {storage}: {e}")
+        raise
 
 
 def facts(pve, node, upid, storage):

@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from unittest import mock
 
 TMP = Path(tempfile.mkdtemp())
-os.environ.update(LIFEBOAT_DATA=str(TMP / "data"), LIFEBOAT_POLL="0.02", LIFEBOAT_AGENT_LIMIT="1", LIFEBOAT_RETRY_WAIT="0", TZ="Europe/Amsterdam")
+os.environ.update(LIFEBOAT_DATA=str(TMP / "data"), LIFEBOAT_POLL="0.02", LIFEBOAT_AGENT_LIMIT="1", LIFEBOAT_RETRY_WAIT="0", LIFEBOAT_KILL_LIMIT="0.5", TZ="Europe/Amsterdam")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -157,6 +157,34 @@ class Lifeboat(unittest.TestCase):
         r = self.wait(run)
         self.assertEqual(r["status"], "cancelled")
         self.assertTrue(any(m == "DELETE" and "/tasks/" in p for m, p, _ in self.pve.calls))
+
+    def test_force_kill(self):
+        self.connect_folder()
+        self.pve.task_time, self.pve.stuck = 30, True
+        half, other = self.pve.dump / "vzdump-qemu-100-2026_12_26-09_56_59.vma.dat", self.pve.dump / "vzdump-qemu-101-2026_12_26-09_56_59.vma.dat"
+        for works, says in ((True, "killed on the host"), (False, "cannot be killed")):
+            half.parent.mkdir(parents=True, exist_ok=True)
+            half.touch(), other.touch()
+            self.nimbus.kill_works = works
+            jobs = [self.ok("POST", "jobs", **self.job(vmids=[100], name=f"{n} {works}"))["id"] for n in ("stuck", "next", "third")]
+            stuck, waiting, third = [self.ok("POST", f"jobs/{j}/run")["run"] for j in jobs]
+            time.sleep(0.3)
+            self.ok("POST", f"runs/{third}/stop")  # waits for the stuck one, but can be stopped
+            self.assertEqual(self.wait(third)["status"], "cancelled")
+            self.ok("POST", f"runs/{stuck}/stop")
+            time.sleep(0.3)
+            r = self.ok("GET", f"runs/{stuck}")
+            self.assertEqual((r["status"], r["stopping"]), ("running", True))  # Proxmox does not listen
+            self.ok("POST", f"runs/{stuck}/stop", kill=True)
+            r = self.wait(stuck)
+            self.assertEqual(r["status"], "cancelled")
+            self.assertIn(says, r["log"])
+            self.assertEqual((half.exists(), other.exists()), (False, True))  # only the half file of this VM
+            time.sleep(1.2)
+            self.assertEqual(self.ok("GET", f"runs/{waiting}")["status"], "running")  # the next job goes on
+            self.ok("POST", f"runs/{waiting}/stop", kill=True)
+            self.wait(waiting)
+        self.assertFalse(engine.cancelled or engine.killed)
 
     def test_restore_test_is_isolated_and_cleaned_up(self):
         before = set(self.pve.guests)

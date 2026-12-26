@@ -2,7 +2,9 @@
 
 ## Overview
 
-The first page answers one question: could I get everything back? **Needs attention** lists what stands in the way. Running and earlier work is under **History**, with the percentage, speed and time left of the VM that is busy. Proxmox gives no percentage for containers. When a run finishes, a note appears in the corner; the **bell** keeps the last ones.
+The first page answers one question: could I get everything back? **Needs attention** lists what stands in the way. Running and earlier work is under **History**, with the percentage, speed and time left of the VM that is busy. Proxmox gives no percentage for containers.
+
+**Stop** ends a run through Proxmox. When it stays on **Stopping**, the same button becomes **Force kill**: Nimbus then kills the task on the host itself, lets go of the disk it was waiting for, unlocks the VM and removes the half backup file, and the other jobs go on. The log says when even that did not work. When a run finishes, a note appears in the corner; the **bell** keeps the last ones.
 
 | Status of a VM | Means |
 | --- | --- |

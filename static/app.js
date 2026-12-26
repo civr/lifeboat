@@ -69,9 +69,11 @@ const size = n => { let u = 0; while (n >= 1024 && u < 4) { n /= 1024; u++; } re
 const took = r => { if (!r.started) return "–"; const s = Math.round((r.finished || Date.now() / 1000) - r.started);
   return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`; };
 const STATUS = { ok: ["Success", "ok"], warning: ["Warning", "warn"], failed: ["Failed", "bad"], cancelled: ["Stopped", ""],
-  running: ["Running", "run"], queued: ["Waiting", "run"], pending: ["Waiting", ""] };
+  stopping: ["Stopping", "warn"], running: ["Running", "run"], queued: ["Waiting", "run"], pending: ["Waiting", ""] };
 const KINDS = { backup: "Backup", check: "File check", restore: "Restore", test: "Restore test", copy: "Cloud copy", fetch: "Download" };
 const PROTECTION = { ok: ["Protected", "ok"], stale: ["Backup is old", "warn"], nojob: ["No active job", "warn"], none: ["No backup", "bad"] };
+const result = r => tag(STATUS, r.stopping && active(r) ? "stopping" : r.status);
+const stopButton = r => ["stop-run", r?.stopping ? "Force kill" : "Stop", r && active(r), r?.stopping ? "danger" : ""];
 const tag = (map, key) => html`<span class="tag ${map[key][1]}">${map[key][0]}</span>`;
 const active = r => r && ["running", "queued", "pending"].includes(r.status);
 const serverName = id => S.servers.find(s => s.id === id)?.name || "–";
@@ -182,11 +184,11 @@ const VIEWS = {
     head: ["Name", "Host", "VMs", "Schedule", "Storage", "Keeps", "Last result", "Next run"],
     cells: j => [html`<div class="named">${icon("jobs")}<span>${j.name}</span></div>`, serverName(j.server_id), j.vmids ? j.vmids.length : "All", html`${daysText(j.days)}<div class="sub">${j.time}</div>`,
       html`${j.storage}${j.test_storage ? html`<div class="sub">With restore test</div>` : ""}${j.cloud_id ? html`<div class="sub">Copy to ${S.clouds.find(c => c.id === j.cloud_id)?.name}, keeps ${j.cloud_keep}</div>` : ""}`, keepText(j.keep),
-      j.last ? html`${tag(STATUS, j.last.status)}<div class="sub">${when(j.last.finished || j.last.started)}</div>` : "Never run",
+      j.last ? html`${result(j.last)}<div class="sub">${when(j.last.finished || j.last.started)}</div>` : "Never run",
       j.enabled ? when(j.next_run) : "Disabled"],
     empty: () => "No jobs yet. A job backs up the VMs you choose, on a schedule.",
     detail: j => j.last && runDetail(j.last.id),
-    actions: j => [["new-job", "New job", true, "primary"], ["run-job", "Run now", j && !active(j.last)], ["stop-run", "Stop", j && active(j.last)],
+    actions: j => [["new-job", "New job", true, "primary"], ["run-job", "Run now", j && !active(j.last)], stopButton(j?.last),
       ["edit-job", "Edit", j && !active(j.last)], ["toggle-job", j && !j.enabled ? "Enable" : "Disable", j && !active(j.last)], ["del-job", "Delete", j && !active(j.last), "danger"]] },
   points: {
     title: "Restore points", sub: () => "Backups you can restore", key: pointKey, list: () => [...S.points, ...S.copies.map(c => ({ ...c, copy: true, volid: `${c.cloud_id}:${c.path}`, server_id: "cloud", server: c.host, storage: c.cloud }))].sort((a, b) => b.time - a.time), search: p => `${p.name} ${p.vmid} ${p.storage} ${p.server}`,
@@ -220,10 +222,10 @@ const VIEWS = {
   history: {
     title: "History", sub: () => "Backups, restores, tests and copies", key: r => r.id, list: () => S.runs, search: r => r.title,
     head: ["Name", "Type", "Result", "Started", "Duration", "Size", "Progress"], num: [5],
-    cells: r => [r.title, KINDS[r.kind], tag(STATUS, r.status), when(r.started || r.queued), took(r), r.size ? size(r.size) : "–", r.percent == null ? `${r.done} of ${r.total}` : `${r.done} of ${r.total}, now at ${r.percent}%`],
+    cells: r => [r.title, KINDS[r.kind], result(r), when(r.started || r.queued), took(r), r.size ? size(r.size) : "–", r.percent == null ? `${r.done} of ${r.total}` : `${r.done} of ${r.total}, now at ${r.percent}%`],
     empty: () => "Nothing has run yet.",
     detail: r => runDetail(r.id),
-    actions: r => [["stop-run", "Stop", active(r)]] },
+    actions: r => [stopButton(r)] },
   settings: { title: "Settings", list: () => [], actions: () => [] },
 };
 
@@ -231,7 +233,7 @@ function runDetail(id) {
   if (runInfo?.id !== id) { loadRun(id); return ["Loading", ""]; }
   const r = runInfo;
   const data = r.items.some(i => i.stats.read || i.stats.size);
-  return [html`${r.title} ${tag(STATUS, r.status)}`, html`${data ? figures(r.items) : ""}${r.items.length ? html`<table><tr><th>VM<th>Action<th>Result<th>Duration${data ? html`<th class="num">Read<th class="num">Speed<th class="num">Size` : ""}<th>Message</tr>${r.items.map(({ stats: s, ...i }) =>
+  return [html`${r.title} ${result(r)}`, html`${data ? figures(r.items) : ""}${r.items.length ? html`<table><tr><th>VM<th>Action<th>Result<th>Duration${data ? html`<th class="num">Read<th class="num">Speed<th class="num">Size` : ""}<th>Message</tr>${r.items.map(({ stats: s, ...i }) =>
     html`<tr><td>${i.name}<td>${KINDS[i.kind]}<td>${tag(STATUS, i.status)}<td class="time">${took(i)}${data ? html`<td class="num">${s.read ? size(s.read) : ""}<td class="num">${s.read && s.seconds ? `${size(s.read / s.seconds)}/s` : ""}<td class="num">${s.size ? size(s.size) : ""}` : ""}<td>${i.status === "running" && s.percent != null ? html`<span class="bar"><i class="move" style="width:${s.percent}%"></i></span>` : ""}${i.message}</tr>`)}</table>` : ""}<pre>${r.log || "No log yet."}</pre>`];
 }
 /** What a backup run moved, and whether the files were read back. */
@@ -661,7 +663,11 @@ const ACTIONS = {
   "run-job": async j => { await api(`jobs/${j.id}/run`, {}); toast("The backup has started", "info", j.name); await refresh(); },
   "toggle-job": async j => { const { id, last, next_run, storage_ref, ...body } = j; await api("jobs/" + id, { ...body, enabled: !j.enabled }, "PUT"); await refresh(); },
   "del-job": j => confirm("Delete job", `${j.name} stops running. Backups it already made stay.`, "Delete", () => api("jobs/" + j.id, null, "DELETE")),
-  "stop-run": async x => { await api(`runs/${view === "jobs" ? x.last.id : x.id}/stop`, {}); toast("Stopping"); },
+  "stop-run": async x => {
+    const r = view === "jobs" ? x.last : x;
+    if (r.stopping) return confirm("Force kill", `Use this when ${r.title} does not react to Stop. The task is killed on the Proxmox host itself, the VM is unlocked and the other jobs go on. What this run was making is lost.`, "Force kill", () => api(`runs/${r.id}/stop`, { kill: true }));
+    await api(`runs/${r.id}/stop`, {}); toast("Stopping. If that does not help, use Force kill"); await refresh();
+  },
   "to-points": v => { view = "points"; filter = v.name; render(); },
   restore: restoreDialog,
   test: p => { const targets = vmStorages(p.server_id, p.type, p.node);

@@ -28,6 +28,7 @@ class Proxmox:
             "nas-backup": dict(type="nfs", content="backup", server="10.0.0.9", export="/volume1/pve", total=8000 * G, used=1200 * G),
         }
         self.backups = {}
+        self.stuck = False  # tasks do not react to stop
         self.quiet, self.mailed = ("auto", "legacy-sendmail", "notification-system", "none"), []
     @staticmethod
     def vm(kind, name, **config):
@@ -62,8 +63,9 @@ class Proxmox:
         p = p[2:]
         if p[0] == "tasks":
             t = self.tasks[p[1]]
-            if method == "DELETE":
+            if method == "DELETE" and not self.stuck:
                 t.update(end=0, exit="interrupted by signal", work=None)
+            if method == "DELETE":
                 return None
             if p[2] == "log":
                 if time.time() < t["end"] and t["kind"] in ("vzdump", "qmrestore"):
@@ -177,6 +179,7 @@ class Nimbus:
     def __init__(self, hosts, port=0):
         self.hosts, self.down = hosts, False
         self.shares, self.share_problem = {}, None  # the disks Nimbus carries backups to
+        self.killed, self.kill_works = [], True
         nimbus = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -206,6 +209,11 @@ class Nimbus:
                         return self.reply(409, {"detail": nimbus.share_problem})
                     nimbus.shares[host[0]] = body["address"]
                     return self.reply(200, {})
+                if self.command == "POST" and url.path.endswith("/kill"):
+                    nimbus.killed.append(body["upid"])
+                    if nimbus.kill_works:
+                        host[1].tasks[body["upid"]].update(end=0, exit="unexpected status", work=None)
+                    return self.reply(200, {"gone": nimbus.kill_works})
                 call = body or {"method": "GET", **json.loads(parse_qs(url.query)["q"][0])}
                 params = {k: str(v) for k, v in call["params"].items()}  # Proxmox gets a form, so only text
                 host[1].calls.append((call["method"], "/".join(call["path"]), params))
