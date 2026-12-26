@@ -343,6 +343,7 @@ function wear(look) {
   $("#house-style").textContent = `:root{--primary:${L.accent}}` + (L.page ? `html:not(.dark){--bg:${L.page};--nav:${L.page}}` : "");
   if ($(".brand")) swap($(".brand"), brandName(36));
   $("link[rel=icon]").href = L.icon || "icon.svg?c=" + L.accent.slice(1);
+  if ($(".shell")) document.title = `${appName()} - ${VIEWS[view].nav || VIEWS[view].title}`;
 }
 
 const initials = n => { const p = n.split(/[^\p{L}\p{N}]+/u).filter(Boolean); return (p.length > 1 ? p[0][0] + p[1][0] : (p[0] || "?").slice(0, 2)).toUpperCase(); };
@@ -695,7 +696,7 @@ document.addEventListener("keydown", e => {
 document.addEventListener("input", e => {
   if (e.target.id === "filter") { filter = e.target.value; if (!VIEWS[view].search && filter) { view = "vms"; put($(".body"), ""); } render(); }
   const f = e.target.form;
-  if (view !== "settings" || !f || f !== mainForm()) return;
+  if (view !== "settings" || !f || f !== mainForm() || e.target.type === "file") return;  // a file has "change" below; redrawing here would lose it
   if (e.target.dataset.well) f[e.target.dataset.well].value = e.target.value;
   if (f.id === "sso-form") ssoFields();
   if (f.id === "look") previewLook();

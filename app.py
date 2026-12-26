@@ -904,15 +904,18 @@ def look_css(style):
 
 @app.get("/{name}")
 @app.get("/")
-def page(name: str = "index.html"):
+def page(name: str = "index.html", c: str = ""):
     if name not in ("index.html", "app.js", "icons.js", "style.css", "icon.svg"):
         raise HTTPException(404)
     file = Path(__file__).parent / "static" / name
     if name == "icon.svg":
-        return Response(file.read_text().replace(look.ACCENT, look.get()["accent"]), media_type="image/svg+xml")
+        # The colour is in the address, so that a preview shows it and no browser keeps the icon in an old one.
+        accent = f"#{c}" if look.COLOUR.fullmatch(f"#{c}") else look.get()["accent"]
+        return Response(file.read_text().replace(look.ACCENT, accent), media_type="image/svg+xml")
     if name == "index.html":  # with the house style in it, so that nothing changes colour while loading
         style = {**look.public(), "version": VERSION}
         text = re.sub(r'"((?:app|icons)\.js|style\.css|icon\.svg)"', rf'"\1?v={ASSETS}"', file.read_text())
+        text = text.replace(f"icon.svg?v={ASSETS}", style["icon"] or f"icon.svg?c={style['accent'][1:]}")
         return Response(text.replace("</head>", f'<style id="house-style">{look_css(style)}</style>\n</head>')
                         .replace("<body>", f'<body data-look="{html.escape(json.dumps(style))}">'), media_type="text/html")
     return FileResponse(file)

@@ -532,6 +532,13 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual(self.sso(groups=["family", "admins"]), "/")
         self.ok("POST", "points/protect", **point, on=False)
 
+    def test_icon_has_the_accent(self):
+        self.ok("POST", "look", accent="#0a7a3f")
+        self.assertIn('<link rel="icon" href="icon.svg?c=0a7a3f">', self.c.get("/").text)
+        self.assertIn("#0a7a3f", self.c.get("/icon.svg").text)
+        self.assertIn("#bf3989", self.c.get("/icon.svg?c=bf3989").text)  # a preview, not saved yet
+        self.assertNotIn("script", self.c.get('/icon.svg?c="><script>').text)
+
     def test_house_style(self):
         png, svg = b"\x89PNG\r\n\x1a\n" + b"x" * 50, b'<svg xmlns="http://www.w3.org/2000/svg"/>'
         away = "https://elsewhere.example.com/x.png"
@@ -552,7 +559,7 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual((self.c.get(style["logo"]).content, self.c.get(style["photo"]).headers["content-type"]), (svg, "image/png"))
         page = self.c.get("/").text
         self.assertIn("--primary:#57990d", page)
-        self.assertEqual(page.count(f"?v={web.ASSETS}"), 4)
+        self.assertEqual(page.count(f"?v={web.ASSETS}"), 3)  # the icon has its colour there instead
         self.assertIn("#57990d", self.c.get("/icon.svg").text)
         self.ok("POST", "login", password="test-password")
         bastion["/api/branding"] = json.dumps({"accent": "red;}", "logoUrl": away, "backgroundUrl": ""}).encode()
