@@ -2,7 +2,7 @@
 
 ## Overview
 
-The first page answers one question: could I get everything back? **Needs attention** lists what stands in the way. Running and recent work is under **Recent tasks** at the bottom of every page. When a run finishes, a note appears in the corner; the **bell** keeps the last ones.
+The first page answers one question: could I get everything back? **Needs attention** lists what stands in the way. Running and earlier work is under **History**, with the percentage, speed and time left of the VM that is busy. Proxmox gives no percentage for containers. When a run finishes, a note appears in the corner; the **bell** keeps the last ones.
 
 | Status of a VM | Means |
 | --- | --- |
@@ -72,5 +72,6 @@ Under **History**, choose a run. The same report is under the job itself.
 
 Under **Settings**:
 
-- **Mail report** after every run or only with problems. Saving sends a test message.
+- **Mail report** after every run or only with problems. It is off until you turn it on. **Send test message** tries what is filled in, saved or not.
+- Lifeboat tells Proxmox not to mail about these backups itself. Backup jobs that you made in Proxmox keep their own mail.
 - **Webhook** for problems only. It sends JSON with `title`, `status` and `message`; a Home Assistant webhook works.

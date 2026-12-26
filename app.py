@@ -192,10 +192,16 @@ class SsoIn(BaseModel):
     scope: str = Field(default="openid profile email", pattern=r"^openid( [\w:./-]+)*$", max_length=300)
 
 
+def keep_secret(new, old, secret, *owner):
+    """An empty field leaves the stored secret as it is, but never for a server it was not entered for."""
+    if not new[secret] and all(new[k] == old.get(k) for k in owner):
+        new[secret] = old.get(secret, "")
+
+
 @app.post("/api/sso", dependencies=admin)
 def save_sso(body: SsoIn):
     old = sso.saved() or {}
-    if not body.enabled or not body.provider:  # keeps the details, for when it is turned on again
+    if not body.provider:
         db.set_setting("sso", json.dumps({**old, "enabled": False} if old else None))
         return {}
     c = body.model_dump()
@@ -205,16 +211,17 @@ def save_sso(body: SsoIn):
     c["name"] = c["name"] or ("Keystone" if body.provider == "keystone" else "single sign-on")
     if body.provider == "keystone":
         c["claim"] = "groups"
+    keep_secret(c, old, "client_secret", "issuer", "client_id")
+    if not body.enabled:  # everything is kept, for when it is turned on
+        db.set_setting("sso", json.dumps(c))
+        return {}
     for key, label in (("issuer", "the address of the provider"), ("public_url", "the address of Lifeboat")):
         if not re.match(r"^https?://[^/\s?#]+(/[^\s?#]*)?$", c[key]):
             raise HTTPException(422, f"Enter {label}, starting with https://")
     if not c["client_id"] or not c["group"]:
         raise HTTPException(422, "Enter the client ID and the group of the administrators")
     if not c["client_secret"]:
-        # Never send the stored secret to a provider it was not entered for.
-        if (old.get("issuer"), old.get("client_id")) != (c["issuer"], c["client_id"]):
-            raise HTTPException(422, "Enter the client secret")
-        c["client_secret"] = old["client_secret"]
+        raise HTTPException(422, "Enter the client secret")
     c["issuer"] = sso.discover(c["issuer"])["issuer"]
     db.set_setting("sso", json.dumps(c))
     return {}
@@ -245,12 +252,12 @@ def load_jobs():
 
 def sso_settings():
     c = sso.saved()
-    return c and {"enabled": True, "direct": True, **{k: v for k, v in c.items() if k != "client_secret"}}
+    return c and {"enabled": True, "direct": True, **{k: v for k, v in c.items() if k != "client_secret"}, "has_secret": bool(c.get("client_secret"))}
 
 
 def mail_settings():
     settings = json.loads(db.setting("mail", "null"))
-    return settings and {k: v for k, v in settings.items() if k != "password"}
+    return settings and {**{k: v for k, v in settings.items() if k != "password"}, "has_password": bool(settings.get("password"))}
 
 
 def cloud_details(c):
@@ -294,6 +301,7 @@ def state(fresh: bool = False, session: dict = Depends(signed_in)):
         servers.append({k: v for k, v in s.items() if k not in ("points", "vms")})
     runs = db.rows("SELECT r.id,r.kind,r.title,r.job_id,r.status,r.queued,r.started,r.finished,"
                    "(SELECT COUNT(*) FROM items i WHERE i.run_id=r.id) total,"
+                   "(SELECT MAX(json_extract(i.stats,'$.percent')) FROM items i WHERE i.run_id=r.id AND i.status='running') percent,"
                    "(SELECT SUM(json_extract(i.stats,'$.size')) FROM items i WHERE i.run_id=r.id) size,"
                    "(SELECT COUNT(*) FROM items i WHERE i.run_id=r.id AND i.status NOT IN ('pending','running')) done "
                    "FROM runs r ORDER BY r.id DESC LIMIT 200")
@@ -811,30 +819,38 @@ class MailIn(BaseModel):
     to: str = Field(default="", pattern=r"^[^\r\n]*$", max_length=500)
     when: Literal["always", "problems"] = "always"
 
+    @field_validator("host", "username", "sender", "to", mode="before")
+    @classmethod
+    def trim(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+def mail_from(body):
+    settings = body.model_dump()
+    if body.username:
+        keep_secret(settings, json.loads(db.setting("mail", "null")) or {}, "password", "host", "username")
+    if body.enabled:
+        for key, label in (("host", "the SMTP host"), ("sender", "the sender address"), ("to", "a recipient")):
+            if not settings[key]:
+                raise HTTPException(422, f"Enter {label}")
+        if body.username and not settings["password"]:
+            raise HTTPException(422, "Enter the password")
+    return settings
+
 
 @app.post("/api/mail", dependencies=admin)
 def save_mail(body: MailIn):
-    """Saves only settings that work: it sends a test message first. An empty server turns mail off."""
-    old = json.loads(db.setting("mail", "null")) or {}
-    if not body.enabled:
-        db.set_setting("mail", json.dumps({**old, "enabled": False} if old else None))
-        return {}
-    if not body.host:
-        db.set_setting("mail", "null")
-        return {}
-    settings = body.model_dump()
-    if not body.password and body.username:
-        # Never send the stored password to a server it was not entered for.
-        if (old.get("host"), old.get("username")) != (body.host, body.username):
-            raise HTTPException(422, "Enter the password")
-        settings["password"] = old["password"]
-    if not body.sender or not body.to:
-        raise HTTPException(422, "Enter the sender and the recipient")
+    """Only stores them. Nothing is sent, and while it is turned off nothing ever is."""
+    db.set_setting("mail", json.dumps(mail_from(body)))
+    return {}
+
+
+@app.post("/api/mail/test", dependencies=admin)
+def test_mail(body: MailIn):
     try:
-        engine.send_mail(settings, "[Lifeboat] Test message", "Mail from Lifeboat works.")
+        engine.send_mail(mail_from(body), "[Lifeboat] Test message", "Mail from Lifeboat works.")
     except (OSError, smtplib.SMTPException, ValueError) as e:
         raise HTTPException(400, f"The test message could not be sent: {e}")
-    db.set_setting("mail", json.dumps(settings))
     return {}
 
 

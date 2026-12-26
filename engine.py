@@ -231,6 +231,9 @@ class Run:
     def end(self, item, status, message=""):
         execute("UPDATE items SET status=?, message=?, finished=? WHERE id=?", status, message, time.time(), item)
 
+    def progress(self, item, percent, message):
+        execute("UPDATE items SET message=?, stats=? WHERE id=?", message, json.dumps({"percent": percent}), item)
+
     def stats(self, item, **found):
         execute("UPDATE items SET stats=? WHERE id=?", json.dumps(found), item)
 
@@ -296,7 +299,7 @@ def send_mail(settings, subject, body):
 
 def mail_report(run_id, title, status):
     settings = json.loads(setting("mail", "null"))
-    if not settings or not settings.get("enabled", True) or (status == "ok" and settings["when"] != "always"):
+    if not settings or not settings["host"] or not settings.get("enabled", True) or (status == "ok" and settings["when"] != "always"):
         return
     items = rows("SELECT * FROM items WHERE run_id=? ORDER BY id", run_id)
     lines = [f"{title}: {RESULTS[status]}", ""]
@@ -328,9 +331,30 @@ def notify(run_id, title, status):
         execute("UPDATE runs SET log=log||? WHERE id=?", f"Notification could not be sent: {e}\n", run_id)
 
 
-def wait_task(run, pve, node, upid, cancellable=True):
+PROGRESS = re.compile(r"(\d+)% \((?:([\d.]+) ([KMGT]?)i?B of ([\d.]+) ([KMGT]?)i?B\).*?([\d.]+ [KMGT]?i?B/s))?")
+
+
+def show_progress(run, pve, node, upid, item, began):
+    """The last percentage in the log of Proxmox. A container has none."""
+    try:
+        lines = pve.get("nodes", node, "tasks", upid, "log", limit=5000) or []
+    except PVEError:
+        return  # the next round may work
+    m = next((m for x in reversed(lines) if (m := PROGRESS.search(x.get("t", "")))), None)
+    if not m:
+        return
+    percent, text = int(m[1]), f"{m[1]}%"
+    if m[2]:
+        done, total = to_bytes(m[2] + m[3]), to_bytes(m[4] + m[5])
+        text += f" of {gib(total)}, {m[6]}"
+        if done and percent < 100:
+            text += f", about {max(1, round((time.time() - began) * (total - done) / done / 60))} min left"
+    run.progress(item, percent, text)
+
+
+def wait_task(run, pve, node, upid, cancellable=True, item=None):
     """Waits for a Proxmox task. Returns True when clean, False when it finished with warnings."""
-    offline_since, stopping = None, False
+    offline_since, stopping, began = None, False, time.time()
     while True:
         try:
             state = pve.get("nodes", node, "tasks", upid, "status")
@@ -343,10 +367,14 @@ def wait_task(run, pve, node, upid, cancellable=True):
             offline_since = offline_since or time.time()
             if time.time() - offline_since > OFFLINE_LIMIT:
                 raise
+        if item:
+            show_progress(run, pve, node, upid, item, began)
         if cancellable and not stopping and run.id in cancelled:
             pve.delete("nodes", node, "tasks", upid)
             stopping = True
         time.sleep(POLL)
+    if item:
+        execute("UPDATE items SET message='', stats='{}' WHERE id=?", item)  # whatever follows is not at 100%
     if stopping:
         raise Cancelled()
     result = state.get("exitstatus") or "unknown error"
@@ -365,6 +393,17 @@ def wait_task(run, pve, node, upid, cancellable=True):
 
 # ---------- backup ----------
 
+def start_vzdump(pve, node, params):
+    """Unless told not to, Proxmox itself mails its administrator about every backup. Older versions do not know
+    "none", but send nothing in the old way without an address; those before 8.1 have no such setting and no such mail."""
+    for quiet in ({"notification-mode": "none"}, {"notification-mode": "legacy-sendmail"}, {}):
+        try:
+            return pve.post("nodes", node, "vzdump", **params, **quiet)
+        except PVEError as e:
+            if not quiet or e.status != 400 or "notification-mode" not in str(e):
+                raise
+
+
 def backup_vm(run, pve, vm, vmid, item, storage, mode, compress, prune, **extra):
     """One VM; returns its result and never raises for a failed backup."""
     run.check()
@@ -373,10 +412,12 @@ def backup_vm(run, pve, vm, vmid, item, storage, mode, compress, prune, **extra)
         if not vm:
             raise PVEError("This VM no longer exists on the host", 404)
         run.log(f"{vm['name']} ({vmid}): backup started")
-        upid = pve.post("nodes", vm["node"], "vzdump", **{
+        upid = start_vzdump(pve, vm["node"], {
             "vmid": vmid, "storage": storage, "mode": mode, "compress": compress,
             "prune-backups": prune, "notes-template": "{{guestname}}", **extra})
-        clean = wait_task(run, pve, vm["node"], upid)
+        if vm["type"] == "lxc":
+            execute("UPDATE items SET message='Proxmox gives no percentage for a container' WHERE id=?", item)
+        clean = wait_task(run, pve, vm["node"], upid, item=item)
         stats, message = facts(pve, vm["node"], upid, storage)
         run.stats(item, **stats)
         run.end(item, "ok" if clean else "warning", message if clean else "Finished with warnings, see the log")
@@ -542,8 +583,7 @@ def moving(run, item):
     def show(done, total, speed):
         if total:
             left = f", {(total - done) / speed / 60:.0f} min left" if speed else ""
-            execute("UPDATE items SET message=? WHERE id=?",
-                    f"{done / total * 100:.0f}% of {gib(total)}, {speed * 8 / 1e6:.0f} Mbit/s{left}", item)
+            run.progress(item, int(done / total * 100), f"{done / total * 100:.0f}% of {gib(total)}, {speed * 8 / 1e6:.0f} Mbit/s{left}")
     return show
 
 
@@ -658,7 +698,7 @@ def unplug(config):
             for k, v in config.items() if re.fullmatch(r"net\d+", k)}
 
 
-def restore_vm(run, pve, point, node, new_id, storage, cancellable=True):
+def restore_vm(run, pve, point, node, new_id, storage, item, cancellable=True):
     params = {"vmid": new_id, "storage": storage}
     if point["type"] == "lxc":
         params.update(ostemplate=point["volid"], restore=1)
@@ -667,7 +707,7 @@ def restore_vm(run, pve, point, node, new_id, storage, cancellable=True):
     if new_id != point["vmid"]:
         params["unique"] = 1  # new MAC addresses for a copy
     # No "force": Proxmox then refuses when the ID is in use, so nothing is ever overwritten.
-    return wait_task(run, pve, node, pve.post("nodes", node, point["type"], **params), cancellable)
+    return wait_task(run, pve, node, pve.post("nodes", node, point["type"], **params), cancellable, item)
 
 
 def restore(run, point, node, new_id, storage, disconnect, power_on):
@@ -676,7 +716,7 @@ def restore(run, point, node, new_id, storage, disconnect, power_on):
     run.begin(item)
     try:
         run.log(f"Restoring {point['volid']} as VM {new_id} on {node}, storage {storage}")
-        clean = restore_vm(run, pve, point, node, new_id, storage)
+        clean = restore_vm(run, pve, point, node, new_id, storage, item)
         guest = ("nodes", node, point["type"], new_id)
         changes = unplug(pve.get(*guest, "config")) if disconnect else {}
         if new_id != point["vmid"]:
@@ -729,7 +769,7 @@ def test_point(run, srv, point, storage):
         execute("UPDATE runs SET test_vm=? WHERE id=?", json.dumps(temp), run.id)
         guest = ("nodes", node, kind, temp["vmid"])
         run.log(f"Restoring to temporary VM {temp['vmid']}")
-        restore_vm(run, pve, point, node, temp["vmid"], storage)
+        restore_vm(run, pve, point, node, temp["vmid"], storage, item)
         config = pve.get(*guest, "config")
         changes = unplug(config)
         # Never let the copy touch hardware or host folders that the original uses.

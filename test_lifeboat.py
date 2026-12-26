@@ -284,6 +284,21 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual(r["status"], "failed")
         self.assertIn("is not on nas-backup", r["items"][0]["message"])
 
+    def test_progress(self):
+        run = engine.Run(db.run("INSERT INTO runs (kind,title,server_id,status,queued) VALUES ('backup','x',7,'ok',1)"), 7)
+        item = run.item("backup", 101, "web", "running")
+        def shown(*lines, minutes=2):
+            pve = mock.Mock(get=lambda *a, **k: [{"n": i, "t": t} for i, t in enumerate(lines)])
+            engine.show_progress(run, pve, "pve1", "UPID", item, time.time() - minutes * 60)
+            return db.row("SELECT message, stats FROM items WHERE id=?", item)
+        shown("INFO: starting new backup job: vzdump 101", "INFO: backup is sparse: 1.0 GiB (93%) total zero data")
+        self.assertEqual(shown("INFO: x")["message"], "")
+        found = shown("INFO:   1% (330.0 MiB of 32.0 GiB) in 3s, read: 110.0 MiB/s, write: 9.0 MiB/s", "INFO:  25% (8.0 GiB of 32.0 GiB) in 2m, read: 64.0 MiB/s, write: 60.1 MiB/s", "INFO: something else")
+        self.assertEqual((found["message"], found["stats"]), ("25% of 32.0 GiB, 64.0 MiB/s, about 6 min left", '{"percent": 25}'))
+        self.assertEqual(shown("INFO: 100% (32.0 GiB of 32.0 GiB) in 8m, read: 1.0 GiB/s, write: 0 B/s")["message"], "100% of 32.0 GiB, 1.0 GiB/s")
+        self.assertEqual(shown("Progress 27% (3.0 GiB of 12.0 GiB) in 1 m 15 s - 36.79 MiB/s")["message"], "27% of 12.0 GiB, 36.79 MiB/s, about 6 min left")
+        self.assertEqual(shown("progress 16% (read 2061631488 bytes, duration 37 sec)")["message"], "16%")
+
     def test_incremental(self):
         add = dict(server_id=self.sid, type="pbs", name="pbs", server="10.0.0.8", path="main", namespace="pve1", username="lifeboat@pbs",
                    password="hush", fingerprint=":".join(["ab"] * 32))
@@ -436,20 +451,41 @@ class Lifeboat(unittest.TestCase):
 
     def test_mail(self):
         sent = []
-        settings = dict(host="smtp.example.com", username="u", password="hush", sender="a@example.com", to="b@example.com", when="always")
+        settings = dict(enabled=True, host="smtp.example.com", username="u", password="hush", sender="a@example.com", to="b@example.com", when="always")
+        def after_run():
+            self.run_job(vmids=[100], name=f"Nightly {time.time()}")
+            time.sleep(0.3)
+            return len(sent)
         with mock.patch.object(engine, "send_mail", lambda s, subject, body: sent.append((s["password"], subject, body))):
-            self.ok("POST", "mail", **settings)
+            self.assertEqual(after_run(), 0)  # no settings, no mail
+            # Turned off: everything stays filled in, nothing goes out.
+            self.ok("POST", "mail", **{**settings, "enabled": False, "host": " smtp.example.com "})
+            shown = self.ok("GET", "state")["mail"]
+            self.assertEqual({k: shown[k] for k in ("enabled", "host", "sender", "to", "has_password")},
+                             {"enabled": False, "host": "smtp.example.com", "sender": "a@example.com", "to": "b@example.com", "has_password": True})
             self.assertNotIn("hush", self.c.get("/api/state").text)
-            self.assertEqual(self.req("POST", "mail", **{**settings, "host": "other.example.com", "password": ""}).status_code, 422)
-            self.run_job(vmids=[100])
-            for _ in range(50):
-                if len(sent) > 1:
-                    break
-                time.sleep(0.02)
-            self.assertEqual(sent[-1][1], "[Lifeboat] Nightly successful")
+            self.assertEqual(after_run(), 0)
+            self.ok("POST", "mail", **{**settings, "password": ""})  # on, with the password of before; saving sends nothing
+            self.assertEqual(sent, [])
+            self.ok("POST", "mail/test", **{**settings, "password": ""})
+            self.assertEqual(sent.pop()[:2], ("hush", "[Lifeboat] Test message"))
+            for path in ("mail", "mail/test"):  # the password never goes to another server
+                self.assertEqual(self.req("POST", path, **{**settings, "host": "other.example.com", "password": ""}).status_code, 422)
+            self.assertEqual(self.req("POST", "mail", **{**settings, "to": ""}).status_code, 422)
+            self.assertEqual(after_run(), 1)
+            self.assertRegex(sent[-1][1], r"^\[Lifeboat\] Nightly .* successful$")
             self.assertIn("Backup of dc01: successful", sent[-1][2])
             self.ok("POST", "mail", **{**settings, "password": "", "when": "problems"})
-            self.assertEqual(sent[-1][0], "hush")
+            self.assertEqual(after_run(), 1)
+        with mock.patch.object(engine, "send_mail", side_effect=OSError("no route")):  # settings that do not work yet are kept as well
+            self.assertIn("no route", self.req("POST", "mail/test", **settings).json()["detail"])
+            self.ok("POST", "mail", **settings)
+
+    def test_proxmox_sends_no_mail(self):
+        for known in (("auto", "legacy-sendmail", "notification-system", "none"), ("auto", "legacy-sendmail", "notification-system"), ()):
+            self.pve.quiet = known
+            self.assertEqual(self.run_job(vmids=[100], name=f"Job {len(known)}")["items"][0]["status"], "ok")
+        self.assertEqual(self.pve.mailed, [False] * 3)
 
     # ----- single sign-on, against a pretend Keystone -----
 
@@ -606,10 +642,10 @@ class Lifeboat(unittest.TestCase):
             r = self.req("POST", "sso", provider="keystone", issuer="https://evil.example.com", public_url="http://testserver", client_id="lifeboat", group="admins")
             self.assertEqual(r.status_code, 422)
             self.assertTrue(self.c.get("/api/sso").json()["direct"])
-            self.ok("POST", "sso", provider="keystone", enabled=False)
+            self.ok("POST", "sso", provider="keystone", enabled=False, issuer=self.ISSUER, client_id="lifeboat", group="new-group")
         self.assertEqual(self.c.get("/api/sso").json(), {"name": None, "direct": False})
         kept = self.ok("GET", "state")["sso"]  # turned off, but not forgotten
-        self.assertEqual((kept["enabled"], kept["client_id"]), (False, "lifeboat"))
+        self.assertEqual((kept["enabled"], kept["client_id"], kept["group"], kept["has_secret"]), (False, "lifeboat", "new-group", True))
 
     def test_schedule_and_daylight_saving(self):
         ts = lambda *a: datetime(*a, tzinfo=engine.TZ).timestamp()  # noqa: E731

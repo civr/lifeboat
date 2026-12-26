@@ -28,6 +28,7 @@ class Proxmox:
             "nas-backup": dict(type="nfs", content="backup", server="10.0.0.9", export="/volume1/pve", total=8000 * G, used=1200 * G),
         }
         self.backups = {}
+        self.quiet, self.mailed = ("auto", "legacy-sendmail", "notification-system", "none"), []
     @staticmethod
     def vm(kind, name, **config):
         return {"type": kind, "name": name, "status": "running", "config": {"memory": "4096", **config}}
@@ -35,7 +36,7 @@ class Proxmox:
     def task(self, kind, vmid, work=None):
         upid = f"UPID:pve1:{len(self.tasks):08X}:0:0:{kind}:{vmid}:lifeboat@pve!backup:"
         error = self.fail.get((kind, vmid))
-        self.tasks[upid] = {"end": time.time() + self.task_time, "exit": error or "OK", "work": None if error else work}
+        self.tasks[upid] = {"kind": kind, "end": time.time() + self.task_time, "exit": error or "OK", "work": None if error else work}
         return upid
 
     def answer(self, method, p, q):
@@ -65,6 +66,10 @@ class Proxmox:
                 t.update(end=0, exit="interrupted by signal", work=None)
                 return None
             if p[2] == "log":
+                if time.time() < t["end"] and t["kind"] in ("vzdump", "qmrestore"):
+                    part = int(100 * (1 - (t["end"] - time.time()) / self.task_time))
+                    line = f"INFO: {part:3d}% ({32 * part / 100:.1f} GiB of 32.0 GiB) in {part}s, read: 512.0 MiB/s, write: 61.0 MiB/s"
+                    return [{"n": 1, "t": "INFO:   0% (0.0 B of 32.0 GiB) in 0s, read: 0 B/s, write: 0 B/s"}, {"n": 2, "t": line}]
                 text = t["log"]() if t.get("log") and "error" not in t["exit"] else f"ERROR: {t['exit']}"
                 return [{"n": i, "t": line} for i, line in enumerate(text.split("\n"), 1)]
             if time.time() < t["end"]:
@@ -74,7 +79,11 @@ class Proxmox:
                 t["work"] = None
             return {"status": "stopped", "exitstatus": t["exit"]}
         if p == ["vzdump"]:
-            assert set(q) <= {"vmid", "storage", "mode", "compress", "prune-backups", "notes-template", "protected"}, q
+            assert set(q) <= {"vmid", "storage", "mode", "compress", "prune-backups", "notes-template", "protected", "notification-mode"}, q
+            modes = self.quiet  # what this version of Proxmox knows
+            if "notification-mode" in q and q["notification-mode"] not in modes:
+                raise ValueError("notification-mode")
+            self.mailed.append(bool(modes) and q.get("notification-mode") not in ("none", "legacy-sendmail"))
             vmid = int(q["vmid"])
             earlier = any(b["vmid"] == vmid and b["volid"].startswith(q["storage"] + ":") for b in self.backups.values())
             upid = self.task("vzdump", vmid, lambda: self.add_backup(vmid, q["storage"], protected=int(q.get("protected", 0))))
@@ -202,6 +211,8 @@ class Nimbus:
                 host[1].calls.append((call["method"], "/".join(call["path"]), params))
                 try:
                     answer = {"status": 200, "data": host[1].answer(call["method"], call["path"], params)}
+                except ValueError as e:
+                    answer = {"status": 400, "data": None, "message": "Parameter verification failed.", "errors": {str(e): "value does not have a value in the enumeration"}}
                 except Exception as e:
                     answer = {"status": 500, "data": None, "message": str(e)}
                 self.reply(200, answer)

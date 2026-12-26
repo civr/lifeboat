@@ -158,7 +158,7 @@ function overview() {
       <h3>VM backups per day</h3>${columns(S.days)}`, "", html`<small>Last 24 hours</small>`)}
     ${card("Needs attention", todo.length ? html`<div class="scroll">${todo.slice(0, 30).map(issueRow)}</div>` : html`<div class="allgood">${icon("ok", "ok")}<p>${total ? "Everything looks good." : "Nothing to report yet."}</p></div>`, "", todo.length ? html`<small>${todo.length}</small>` : "")}
     ${card("Protection", html`${meter("Recent backup", ok, total)}${meter("In an active job", n(v => v.jobs.length), total)}${meter("Stored away from the host", n(v => v.offhost), total)}${S.clouds.length ? meter("Copy in the cloud", n(v => v.cloud), total) : ""}${meter("Restore test passed", n(v => v.test?.status === "ok"), total)}`)}
-    ${card(busy.length ? "Running now" : "Next jobs", busy.length ? busy.map(r => html`<button class="line" data-view="history" data-pick="${r.id}"><span><b>${r.title}</b><small>${r.status === "queued" ? "Waiting for another run" : `${r.done} of ${r.total} done, ${took(r)}`}</small></span><span class="bar"><i class="move" style="width:${r.total ? Math.max(5, r.done / r.total * 100) : 5}%"></i></span></button>`)
+    ${card(busy.length ? "Running now" : "Next jobs", busy.length ? busy.map(r => html`<button class="line" data-view="history" data-pick="${r.id}"><span><b>${r.title}</b><small>${r.status === "queued" ? "Waiting for another run" : `${r.done} of ${r.total} done, ${r.percent == null ? "" : `now at ${r.percent}%, `}${took(r)}`}</small></span><span class="bar"><i class="move" style="width:${r.total ? Math.max(5, (r.done + (r.percent || 0) / 100) / r.total * 100) : 5}%"></i></span></button>`)
       : next.length ? html`<div class="scroll">${next.map(j => html`<button class="line" data-view="jobs" data-pick="${j.id}"><span><b>${j.name}</b><small>${j.vmids ? `${j.vmids.length} VMs` : "All VMs"} on ${serverName(j.server_id)}</small></span><span class="at">${when(j.next_run)}</span></button>`)}</div>` : quiet("No scheduled jobs yet."))}
     ${card("Backup storage", stores.length ? html`<div class="scroll">${stores.map(s => html`<button class="store" data-view="storage" data-pick="${s.server_id}|${s.storage}"><span>${icon("storage")}<b>${s.storage}</b><small>${s.server}</small><em>${s.total ? `${size(s.used)} of ${size(s.total)}` : "Not available"}</em></span><span class="bar thick"><i class="${s.used / s.total > .9 ? "full" : ""}" style="width:${s.total ? s.used / s.total * 100 : 0}%"></i></span></button>`)}</div>` : quiet("No backup storage connected yet."))}</div>`;
 }
@@ -220,7 +220,7 @@ const VIEWS = {
   history: {
     title: "History", sub: () => "Backups, restores, tests and copies", key: r => r.id, list: () => S.runs, search: r => r.title,
     head: ["Name", "Type", "Result", "Started", "Duration", "Size", "Progress"], num: [5],
-    cells: r => [r.title, KINDS[r.kind], tag(STATUS, r.status), when(r.started || r.queued), took(r), r.size ? size(r.size) : "–", `${r.done} of ${r.total}`],
+    cells: r => [r.title, KINDS[r.kind], tag(STATUS, r.status), when(r.started || r.queued), took(r), r.size ? size(r.size) : "–", r.percent == null ? `${r.done} of ${r.total}` : `${r.done} of ${r.total}, now at ${r.percent}%`],
     empty: () => "Nothing has run yet.",
     detail: r => runDetail(r.id),
     actions: r => [["stop-run", "Stop", active(r)]] },
@@ -232,7 +232,7 @@ function runDetail(id) {
   const r = runInfo;
   const data = r.items.some(i => i.stats.read || i.stats.size);
   return [html`${r.title} ${tag(STATUS, r.status)}`, html`${data ? figures(r.items) : ""}${r.items.length ? html`<table><tr><th>VM<th>Action<th>Result<th>Duration${data ? html`<th class="num">Read<th class="num">Speed<th class="num">Size` : ""}<th>Message</tr>${r.items.map(({ stats: s, ...i }) =>
-    html`<tr><td>${i.name}<td>${KINDS[i.kind]}<td>${tag(STATUS, i.status)}<td class="time">${took(i)}${data ? html`<td class="num">${s.read ? size(s.read) : ""}<td class="num">${s.read && s.seconds ? `${size(s.read / s.seconds)}/s` : ""}<td class="num">${s.size ? size(s.size) : ""}` : ""}<td>${i.message}</tr>`)}</table>` : ""}<pre>${r.log || "No log yet."}</pre>`];
+    html`<tr><td>${i.name}<td>${KINDS[i.kind]}<td>${tag(STATUS, i.status)}<td class="time">${took(i)}${data ? html`<td class="num">${s.read ? size(s.read) : ""}<td class="num">${s.read && s.seconds ? `${size(s.read / s.seconds)}/s` : ""}<td class="num">${s.size ? size(s.size) : ""}` : ""}<td>${i.status === "running" && s.percent != null ? html`<span class="bar"><i class="move" style="width:${s.percent}%"></i></span>` : ""}${i.message}</tr>`)}</table>` : ""}<pre>${r.log || "No log yet."}</pre>`];
 }
 /** What a backup run moved, and whether the files were read back. */
 function figures(items) {
@@ -259,7 +259,7 @@ function render() {
         <label class="topbar-search">${icon("search")}<input id="filter" type="search" placeholder="Search…" aria-label="Search" autocomplete="off"><kbd>Ctrl K</kbd></label><div class="tools"></div></header>
       <aside class="aside"><nav aria-label="Primary"></nav><button class="nav-foot" data-act="collapse">${icon("left", "", 12)}<span>Collapse</span></button></aside>
       <main class="main"><div class="pagehead"></div><div class="body"></div><section class="detail" hidden aria-label="Details"></section></main>
-      <footer class="app-footer"></footer><div class="tasks" hidden></div></div>`);
+      <footer class="app-footer"></footer></div>`);
     try { $(".shell").classList.toggle("collapsed", localStorage.getItem("lifeboat.menu") === "icons"); } catch { /* the wide menu then */ }
   }
   const v = VIEWS[view], sel = current(), name = x => x.nav || x.title;
@@ -276,12 +276,7 @@ function render() {
     <button class="topbar-btn" data-act="theme" aria-label="Switch to ${dark() ? "light" : "dark"} mode" title="${dark() ? "Light" : "Dark"} mode">${SUN_MOON()}</button>
     <button class="topbar-menu" data-act="user" aria-haspopup="menu" aria-expanded="${open === "user"}"><span class="avatar" aria-hidden="true">${initials(S.user.name)}</span><span class="who"><b>${S.user.name}</b><small>${ROLE[S.user.role]}</small></span>${icon("down", "", 12)}</button>
     ${open === "user" ? html`<div class="menu ${still}" role="menu">${isAdmin() ? html`<button role="menuitem" data-view="settings">${icon("settings", "", 14)}Settings</button><hr>` : ""}<button role="menuitem" class="red" data-act="logout">${icon("out", "", 14)}Sign out</button></div>` : ""}`);
-  const running = S.runs.filter(active).length, day = Date.now() / 1000 - 86400, failed = S.runs.filter(r => r.status === "failed" && r.finished > day).length;
-  swap($(".app-footer"), html`<button data-act="tasks" aria-expanded="${open === "tasks"}"><b>Recent tasks</b><span>Running: <i class="${running ? "run" : ""}">${running}</i></span><span>Error: <i class="${failed ? "bad" : ""}">${failed}</i></span>${icon("down", "", 12)}</button><small>${L.version} · Powered by Willems Consultancy</small>`);
-  const tasks = $(".tasks");
-  tasks.hidden = open !== "tasks";
-  if (!tasks.hidden) put(tasks, html`<h2>Recent tasks</h2>${S.runs.length ? html`<table><thead><tr><th>Task<th>Type<th>Started<th>Duration<th>Status</tr></thead><tbody>${S.runs.slice(0, 20).map(r =>
-    html`<tr class="pick" data-view="history" data-pick="${r.id}"><td>${r.title}<td>${KINDS[r.kind]}<td class="time">${when(r.started || r.queued)}<td>${took(r)}<td>${tag(STATUS, r.status)}</tr>`)}</tbody></table>` : html`<p class="quiet">Nothing has run yet.</p>`}`);
+  swap($(".app-footer"), html`<small>${L.version} · Powered by Willems Consultancy</small>`);
 
   if (render.view !== view) {  // a page that opens moves in; one that is only refreshed stays still
     render.view = view; $(".main").classList.remove("arrive"); void $(".main").offsetWidth; $(".main").classList.add("arrive");
@@ -410,7 +405,7 @@ const TABS = {
     <div class="toggles">${toggle("Enable single sign-on", "enabled", c.enabled, "People can sign in through the provider")}${toggle("Go straight to the provider", "direct", c.direct !== false, html`Without a click. For the password: <code>/?choose</code>`)}</div>
     <div class="grid four">${select("Identity provider", "provider", [["keystone", "Keystone"], ["oidc", "Another OpenID Connect provider"]], c.provider || "keystone")}
       ${field("Address of the provider", "issuer", c.issuer, "", 'type="url" placeholder="https://keystone.example.com"')}${field("Address of Lifeboat", "public_url", c.public_url || location.origin, "", 'type="url"')}
-      ${field("Client ID", "client_id", c.client_id, "", 'autocomplete="off"')}${field("Client secret", "client_secret", "", "", `type="password" autocomplete="new-password" placeholder="${c.client_id ? "Unchanged" : ""}"`)}
+      ${field("Client ID", "client_id", c.client_id, "", 'autocomplete="off"')}${field("Client secret", "client_secret", "", "", `type="password" autocomplete="new-password" placeholder="${c.has_secret ? "Unchanged" : ""}"`)}
       <div class="other">${field("Name on the button", "name", c.provider === "oidc" ? c.name : "")}</div><div class="other">${field("Claim with the groups", "claim", c.claim || "groups")}</div><div class="other">${field("Scopes", "scope", c.scope || "openid profile email")}</div>
       ${field("Group of administrators", "group", c.group ?? "admins", "Can do everything")}${field("Group of operators", "operator_group", c.operator_group, "Run, restore and test, not delete", 'placeholder="None"')}${field("Group of viewers", "viewer_group", c.viewer_group, "Can only look", 'placeholder="None"')}</div>
     <h3>Enter these at the provider<span class="ks">, in Keystone under Admin › Applications › Add › My own app</span></h3>
@@ -424,11 +419,11 @@ const TABS = {
       ${field("Welcome title", "claim", L.claim, "", `maxlength="120" placeholder="Welcome to ${esc(appName())}"`)}
       <label class="field"><span>Welcome text</span><textarea name="text" maxlength="300" rows="4" placeholder="${WELCOME}">${L.text}</textarea></label></div>
     <div class="field"><span>Preview</span><div id="pv-page">${pageShown()}</div></div></div>`)}</form>`,
-  mail: () => { const m = S.mail || {}; return html`<form id="mail">${part("Email reports", "What happened in each run. Saving sends a test message.", html`
+  mail: () => { const m = S.mail || {}; return html`<form id="mail">${part("Email reports", "What happened in each run. Lifeboat only sends mail when this is on.", html`
     <div class="toggles">${toggle("Send email reports", "enabled", S.mail && m.enabled !== false, "Runs with warnings or failures")}${toggle("Successful runs too", "always", m.when !== "problems", "A report after every run")}</div>
     <div class="grid">${field("SMTP host", "host", m.host, "", 'placeholder="mail.smtp2go.com"')}${field("Port", "port", m.port ?? 587, "", 'type="number" min="1" max="65535"')}${select("Security", "security", [["starttls", "STARTTLS"], ["ssl", "TLS"], ["none", "None"]], m.security)}
-      ${field("User name", "username", m.username, "", 'autocomplete="off"')}${field("Password", "password", "", "", `type="password" autocomplete="new-password" placeholder="${m.username ? "Unchanged" : ""}"`)}${field("Sender address", "sender", m.sender, "", 'placeholder="lifeboat@example.com"')}
-      ${field("Recipients", "to", m.to, "Separate addresses with a comma", 'placeholder="you@example.com"')}</div>`)}</form>`; },
+      ${field("User name", "username", m.username, "", 'autocomplete="off"')}${field("Password", "password", "", "", `type="password" autocomplete="new-password" placeholder="${m.has_password ? "Unchanged" : ""}"`)}${field("Sender address", "sender", m.sender, "", 'placeholder="lifeboat@example.com"')}
+      ${field("Recipients", "to", m.to, "Separate addresses with a comma", 'placeholder="you@example.com"')}</div>`, html`<button type="button" class="btn sm" data-act="test-mail">Send test message</button>`)}</form>`; },
   webhook: () => html`<form id="webhook">${part("Webhook", "Lifeboat sends title, status and message here as JSON when a run fails or has warnings. A Home Assistant webhook works. Leave empty to turn it off.", field("Address", "url", S.webhook, "", 'type="url" placeholder="http://homeassistant:8123/api/webhook/…"'))}</form>`,
   nimbus: () => html`${part("Nimbus", "Lifeboat reaches Proxmox only through Nimbus.", html`<dl><dt>Status</dt><dd>${S.nimbus.problem ? html`<span class="tag bad">Problem</span> ${S.nimbus.problem}` : S.nimbus.url ? html`<span class="tag ok">Connected</span>` : html`<span class="tag">Not connected</span>`}</dd><dt>Address</dt><dd>${S.nimbus.url || "–"}</dd><dt>Hosts</dt><dd>${S.servers.map(x => x.name).join(", ") || "–"}</dd></dl>`,
       html`<button class="btn sm" data-act="nimbus">${S.nimbus.url ? "Change connection" : "Connect Nimbus"}</button>`)}${part("About", "", html`<dl><dt>Version</dt><dd><code>${L.version}</code></dd></dl>`)}`,
@@ -468,6 +463,7 @@ function ssoFields() {
   $(".ks", f).hidden = other;
   f.querySelectorAll("[data-address]").forEach(e => { e.value = base + e.dataset.address; });
 }
+function mailBody(b) { b.port = +b.port || 587; b.enabled = !!b.enabled; b.when = b.always ? "always" : "problems"; delete b.always; return b; }
 const asData = file => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error("That file could not be read")); r.readAsDataURL(file); });
 
 // ---------- dialogs ----------
@@ -637,7 +633,7 @@ const showRun = id => { view = "history"; filter = ""; picked.history = String(i
 const ACTIONS = {
   refresh: () => refresh(true), close: () => $("#dialog").close(),
   logout: async () => { const { next } = await api("logout", {}); sessionStorage.setItem("lifeboat.out", "1"); if (next) location.href = next; else showLogin(); },
-  user: () => { open = open === "user" ? "" : "user"; render(); }, tasks: () => { open = open === "tasks" ? "" : "tasks"; render(); }, menu: () => $(".shell").classList.toggle("menu-open"),
+  user: () => { open = open === "user" ? "" : "user"; render(); }, menu: () => $(".shell").classList.toggle("menu-open"),
   collapse: () => { const icons = $(".shell").classList.toggle("collapsed"); try { localStorage.setItem("lifeboat.menu", icons ? "icons" : ""); } catch { /* only for this visit then */ } },
   tab: (_, b) => { tab = b.dataset.tab; put($(".body"), settingsPage()); },
   reset: () => put($(".body"), settingsPage()),
@@ -646,6 +642,7 @@ const ACTIONS = {
   "copy-value": (_, b) => { const i = b.previousElementSibling; i.select(); document.execCommand("copy"); toast("Copied"); },  // also works without https
   bell: () => { open = open === "bell" ? "" : "bell"; render.seen = mine.get("seen"); mine.set("seen", Date.now() / 1000); $("#toast").replaceChildren(); render(); },
   "clear-notices": () => { mine.set("cleared", Date.now() / 1000); notes = []; render(); },
+  "test-mail": async () => { const b = mailBody(Object.fromEntries(new FormData($("#mail")))); await api("mail/test", { ...b, enabled: true }); toast(`Test message sent to ${b.to}`); },
   "plain-look": () => { const f = mainForm(); f.title.value = f.page.value = ""; f.accent.value = "#0078d4"; pics = { logo: "", icon: "" }; previewLook(true); settingsState(); },
   theme: () => { document.documentElement.classList.add("theme-change"); setTimeout(() => document.documentElement.classList.remove("theme-change"), 320);
     const next = dark() ? "light" : "dark"; try { localStorage.setItem("lifeboat.theme", next); } catch { /* only for this visit then */ } applyTheme(next); render(); },
@@ -679,7 +676,7 @@ function visit(b) { view = b.dataset.view; filter = b.dataset.filter || ""; if (
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-act],[data-view],[data-key]");
   const was = open;
-  if (!["user", "tasks", "bell"].includes(b?.dataset.act) && !(open === "bell" && e.target.closest(".notices") && !b) && !(open === "tasks" && e.target.closest(".tasks") && !b)) open = "";
+  if (!["user", "bell"].includes(b?.dataset.act) && !(open === "bell" && e.target.closest(".notices") && !b)) open = "";
   if (!b) { if (was !== open) render(); return; }
   if (b.tagName === "A") e.preventDefault();
   if (view === "settings" && dirty() && (b.dataset.view || b.dataset.act === "tab")) {
@@ -714,7 +711,7 @@ document.addEventListener("submit", async e => {
   if (!["login", "webhook", "password", "mail", "sso-form", "look", "copy-look"].includes(id)) return;
   e.preventDefault();
   const body = Object.fromEntries(new FormData(e.target));
-  if (id === "mail") { body.port = +body.port || 587; body.enabled = !!body.enabled; body.when = body.always ? "always" : "problems"; delete body.always; }
+  if (id === "mail") mailBody(body);
   if (id === "sso-form") { body.enabled = !!body.enabled; body.direct = !!body.direct; }
   if (id === "look") Object.assign(body, pics);
   const go = e.submitter || $(".btn.primary", e.target), text = go.textContent;
@@ -729,7 +726,7 @@ document.addEventListener("submit", async e => {
     else {
       if (id === "look" || id === "copy-look") saved = { ...saved, ...answer };
       await refresh(); put($(".body"), settingsPage());
-      toast({ "copy-look": "Lifeboat now looks the same", "sso-form": body.enabled ? "Saved. Sign out to try it" : "Single sign-on is off", mail: body.enabled && body.host ? "Saved, a test message is on its way" : "Email reports are off" }[id] || "Saved");
+      toast({ "copy-look": "Lifeboat now looks the same", "sso-form": body.enabled ? "Saved. Sign out to try it" : "Saved. Single sign-on is off", mail: body.enabled ? "Saved. Email reports are on" : "Saved. Email reports are off" }[id] || "Saved");
     }
   } catch (err) { const box = $(".error", e.target) || (id !== "copy-look" && $(".tabacts .error")); if (box) box.textContent = err.message; else toast(err.message, true); }
   go.disabled = false; go.classList.remove("busy"); go.textContent = text;

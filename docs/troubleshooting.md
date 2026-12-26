@@ -27,4 +27,5 @@ Start with **History**: choose the run and read its log. The log of Lifeboat its
 | Old copy could not be removed | Your tenant may not allow permanent deletion. Remove it by hand and choose **Check contents** |
 | … is not in a group that may use Lifeboat | Add the person to one of the groups in Keystone, or change the groups under **Settings › Security › Single sign-on** |
 | This provider calls itself … | Enter the address of Keystone exactly as Keystone itself knows it |
-| Mail could not be sent | Save the settings again under **Settings**; that sends a test message and shows the error |
+| Mail could not be sent | Choose **Send test message** under **Settings › Notifications**; it shows the error |
+| Mail about backups while the report is off | That comes from Proxmox itself (`vzdump backup status`). Update Lifeboat and Nimbus: from then on Lifeboat turns it off for its own backups |
