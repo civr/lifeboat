@@ -73,7 +73,7 @@ const STATUS = { ok: ["Success", "ok"], warning: ["Warning", "warn"], failed: ["
 const KINDS = { backup: "Backup", check: "File check", restore: "Restore", test: "Restore test", copy: "Cloud copy", fetch: "Download" };
 const PROTECTION = { ok: ["Protected", "ok"], stale: ["Backup is old", "warn"], nojob: ["No active job", "warn"], none: ["No backup", "bad"] };
 const tag = (map, key) => html`<span class="tag ${map[key][1]}">${map[key][0]}</span>`;
-const active = r => r && (r.status === "running" || r.status === "queued");
+const active = r => r && ["running", "queued", "pending"].includes(r.status);
 const serverName = id => S.servers.find(s => s.id === id)?.name || "–";
 const keepText = k => ["last", "daily", "weekly", "monthly"].filter(x => k[x]).map(x => `${k[x]} ${x}`).join(", ");
 const daysText = d => d.length === 7 ? "Every day" : d.map(x => DAYS[x]).join(", ");
@@ -241,7 +241,7 @@ function figures(items) {
   const box = (label, value, note) => html`<div><small>${label}</small><b>${value}</b><em>${note}</em></div>`;
   return html`<div class="figures">${box("Backed up", `${all.filter(i => ["ok", "warning"].includes(i.status)).length} of ${all.length}`, all.length === 1 ? "VM" : "VMs")}
     ${box("Read from disks", read ? size(read) : "–", empty ? `${size(empty)} of it empty` : "")}${box("Stored", stored ? size(stored) : "–", stored && read ? `${Math.max(1, Math.round(stored / read * 100))}% of what was read` : "")}
-    ${box("Speed", seconds ? `${size(sum(timed, "read") / seconds)}/s` : "–", seconds ? "while reading" : "")}${box("Files checked", checks.length ? `${good} of ${checks.length}` : "None", checks.length ? good === checks.length ? "read back and whole" : checks.some(active) ? "busy" : "see the messages" : "see the log")}</div>`;
+    ${box("Speed", seconds ? `${size(sum(timed, "read") / seconds)}/s` : "–", seconds ? "while reading" : "")}${box("Files checked", checks.length ? `${good} of ${checks.length}` : all.some(active) ? "–" : "None", checks.length ? good === checks.length ? "read back and whole" : checks.some(active) ? "busy" : "see the messages" : all.some(active) ? "after the last VM" : "see the log")}</div>`;
 }
 async function loadRun(id) {
   if (loadRun.busy === id) return;
