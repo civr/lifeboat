@@ -176,6 +176,30 @@ def transfer(env, source, target, progress, stopped, limit=0):
     """Copies one file. progress(done, total, speed) is called every few seconds; stopped() ends it."""
     args = ["copyto", source, target, "--transfers", "1"] + (["--bwlimit", f"{limit / 8 * 1000 / 1024 * 1000:.0f}k:off"] if limit else [])
     process = subprocess.Popen(command(*args), env={**os.environ, **env}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    code, lines = follow(process, progress, stopped)
+    if code and not stopped():
+        raise problem(lines, code)
+
+
+CHECKERS = {".zst": ["zstd", "-tq"], ".gz": ["gzip", "-tq"], ".lzo": ["lzop", "-tq"]}
+
+
+def intact(env, path, progress, stopped):
+    """Reads a whole backup file and compares it with the checksums inside it. False means damaged."""
+    with subprocess.Popen(CHECKERS[os.path.splitext(path)[1]], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL) as checker:
+        # No retries: a second try would send the file from the start again, behind what was already sent.
+        process = subprocess.Popen(command("cat", path, "--retries", "1"), env={**os.environ, **env}, stdout=checker.stdin,
+                                   stderr=subprocess.PIPE, text=True)
+        checker.stdin.close()
+        code, lines = follow(process, progress, stopped)
+        good = checker.wait() == 0
+    if code > 0 and not stopped() and not any("broken pipe" in x["msg"] for x in lines if "msg" in x):
+        raise problem(lines, code)  # it could not be read, which says nothing about the file
+    return good and not code
+
+
+def follow(process, progress, stopped):
+    """Waits for rclone and passes its progress on. Returns its exit code and what else it said."""
     lines = []
     try:
         for text in process.stderr:
@@ -188,12 +212,10 @@ def transfer(env, source, target, progress, stopped, limit=0):
             if stopped():
                 process.terminate()
                 break
-        code = process.wait(timeout=60)
+        return process.wait(timeout=60), lines
     finally:
         if process.poll() is None:
             process.kill()
-    if code and not stopped():
-        raise problem(lines, code)
 
 
 # ---------- what is in the cloud ----------

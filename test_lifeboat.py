@@ -246,6 +246,44 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual(self.req("DELETE", f"storages/{self.sid}/local").status_code, 409)
         self.ok("DELETE", f"storages/{self.sid}/usb")
 
+    def test_figures_and_file_check(self):
+        G = 1024 ** 3
+        self.connect_folder()
+        jid = self.ok("POST", "jobs", **self.job(vmids=[101, 110], cloud_id=self.cid))["id"]
+        go = lambda: self.wait(self.ok("POST", f"jobs/{jid}/run")["run"])
+        r = go()
+        self.assertEqual([(i["kind"], i["vmid"], i["status"]) for i in r["items"]],
+                         [("backup", 101, "ok"), ("backup", 110, "ok"), ("check", 101, "ok"), ("check", 110, "ok")], r["log"])
+        vm, ct = r["items"][0], r["items"][1]
+        volid = vm["stats"].pop("volid")
+        self.assertEqual(vm["stats"], {"read": 32 * G, "seconds": 64, "zero": int(26.36 * G), "size": 12 * G})
+        self.assertEqual((vm["message"], ct["stats"]["read"]), ("Not in the backup: scsi1", 7853649920))
+        state = self.ok("GET", "state?fresh=true")
+        point = next(p for p in state["points"] if p["volid"] == volid)
+        self.assertTrue(point["checked"] and not point["damaged"])
+        self.assertEqual(next(x["size"] for x in state["runs"] if x["id"] == r["id"]), 24 * G)
+        # One changed byte, and half a file.
+        file = self.pve.dump / volid.split("/")[-1]
+        good = file.read_bytes()
+        check = lambda: self.wait(self.ok("POST", "points/check", server_id=7, volid=volid)["run"])
+        for bad in (good[:90_000] + bytes([good[90_000] ^ 1]) + good[90_001:], good[:120_000], b""):
+            file.write_bytes(bad)
+            self.assertEqual(check()["items"][0]["status"], "failed")
+        state = self.ok("GET", "state?fresh=true")
+        self.assertTrue(next(p for p in state["points"] if p["volid"] == volid)["damaged"])
+        self.assertEqual(next(v for v in state["vms"] if v["vmid"] == 101)["protection"], "none")
+        file.write_bytes(good)
+        self.assertEqual(check()["status"], "ok")
+        file.unlink()  # not readable says nothing about the backup itself
+        self.assertEqual(check()["status"], "warning")
+        self.assertFalse(next(p for p in self.ok("GET", "state?fresh=true")["points"] if p["volid"] == volid)["damaged"])
+        # Proxmox says it went well, but there is nothing.
+        time.sleep(1.1)
+        with mock.patch.object(engine.Run, "sleep", lambda *_: None), mock.patch.object(Proxmox, "log", lambda *_: "INFO: creating vzdump archive '/mnt/pve/nas-backup/dump/vzdump-qemu-1-x.vma.zst'"):
+            r = go()
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("is not on nas-backup", r["items"][0]["message"])
+
     def test_incremental(self):
         add = dict(server_id=self.sid, type="pbs", name="pbs", server="10.0.0.8", path="main", namespace="pve1", username="lifeboat@pbs",
                    password="hush", fingerprint=":".join(["ab"] * 32))
@@ -363,7 +401,7 @@ class Lifeboat(unittest.TestCase):
         self.wait(db.row("SELECT MAX(id) id FROM runs WHERE kind='copy'")["id"])
         self.pve.dump = None  # the next backup does not reach the share
         time.sleep(1)
-        self.assertEqual(self.wait(self.ok("POST", f"jobs/{jid}/run")["run"])["status"], "ok")
+        self.assertEqual(self.wait(self.ok("POST", f"jobs/{jid}/run")["run"])["status"], "warning")  # the check cannot read it there either
         self.assertEqual(self.wait(db.row("SELECT MAX(id) id FROM runs WHERE kind='copy'")["id"])["status"], "failed")
         self.assertEqual(len([f for f in (base / "cloud").rglob("*") if f.is_file()]), 1)
 
@@ -469,7 +507,7 @@ class Lifeboat(unittest.TestCase):
         point = dict(server_id=self.sid, volid=volid)
         reads = {("GET", "/api/state"), ("GET", "/api/runs/{run_id}"), ("POST", "/api/logout")}
         operates = {("POST", p) for p in ("/api/runs/{run_id}/stop", "/api/clouds/{cloud_id}/sync", "/api/clouds/fetch", "/api/jobs/{job_id}/run",
-                    "/api/vms/backup", "/api/points/restore", "/api/points/test", "/api/points/protect")} | {("GET", "/api/servers/{server_id}/nextid")}
+                    "/api/vms/backup", "/api/points/restore", "/api/points/test", "/api/points/check", "/api/points/protect")} | {("GET", "/api/servers/{server_id}/nextid")}
         public = {("POST", "/api/login"), ("GET", "/api/sso"), ("GET", "/api/sso/start"), ("GET", "/api/sso/callback"), ("GET", "/api/look"), ("GET", "/api/look/{name}")}
         every = {(m, r.path) for r in web.app.routes if r.path.startswith("/api/") for m in r.methods if m != "HEAD"} - public
         # Every endpoint, so that a new one is only open to others when it is listed here.

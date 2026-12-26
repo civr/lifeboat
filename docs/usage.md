@@ -49,7 +49,26 @@ Lifeboat restores the backup to a temporary VM without network, boots it, waits 
 - The test needs free space for the full size of the disks, and free memory. If there is too little, it does not start.
 - It proves that the system boots, not that every application inside works.
 
-## Reports
+## Report of a run
+
+![The report of a backup run](images/report.png)
+
+Under **History**, choose a run. The same report is under the job itself.
+
+| Figure | Means |
+| --- | --- |
+| Read from disks | The full size of the disks that Proxmox went through, and how much of it was empty |
+| Stored | Size of the backup files, after compression and without the empty parts |
+| Speed | Read per second. A disk with much empty space looks very fast |
+| Files checked | Backup files that were read back completely with the right checksums |
+
+- **Not in the backup** names the disks for which **Backup** is turned off in Proxmox.
+- **Checked** or **Damaged** also shows under **Restore points**. A VM whose only backup is damaged does not count as protected.
+- **Check file**, on a restore point, reads an older backup again.
+
+[How it works](how-it-works.md#is-the-backup-good) explains what each result proves.
+
+## Mail and webhook
 
 Under **Settings**:
 

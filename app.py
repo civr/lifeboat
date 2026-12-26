@@ -275,7 +275,8 @@ def state(fresh: bool = False, session: dict = Depends(signed_in)):
         remote = {x["storage"] for x in s["storages"] if x["remote"]}
         newest = {}
         for p in s["points"]:
-            newest.setdefault(p["vmid"], p)
+            if not p["damaged"]:
+                newest.setdefault(p["vmid"], p)
         for v in s["vms"]:
             if v["name"].startswith(engine.TEST_PREFIX):
                 continue
@@ -293,6 +294,7 @@ def state(fresh: bool = False, session: dict = Depends(signed_in)):
         servers.append({k: v for k, v in s.items() if k not in ("points", "vms")})
     runs = db.rows("SELECT r.id,r.kind,r.title,r.job_id,r.status,r.queued,r.started,r.finished,"
                    "(SELECT COUNT(*) FROM items i WHERE i.run_id=r.id) total,"
+                   "(SELECT SUM(json_extract(i.stats,'$.size')) FROM items i WHERE i.run_id=r.id) size,"
                    "(SELECT COUNT(*) FROM items i WHERE i.run_id=r.id AND i.status NOT IN ('pending','running')) done "
                    "FROM runs r ORDER BY r.id DESC LIMIT 200")
     return {"servers": servers, "vms": vms, "points": points, "jobs": jobs, "runs": runs,
@@ -310,7 +312,8 @@ def run_detail(run_id: int):
     if not found:
         raise HTTPException(404, "This run no longer exists")
     found.pop("test_vm")
-    return {**found, "items": db.rows("SELECT * FROM items WHERE run_id=? ORDER BY id", run_id)}
+    items = db.rows("SELECT * FROM items WHERE run_id=? ORDER BY id", run_id)
+    return {**found, "items": [{**i, "stats": json.loads(i["stats"])} for i in items]}
 
 
 @app.post("/api/runs/{run_id}/stop", dependencies=operator)
@@ -748,6 +751,14 @@ def restore_point(body: RestoreIn):
 def test_point(body: TestIn):
     point = find_point(body)
     return {"run": engine.start("test", f"Test {label(point)}", body.server_id, engine.test_run, point, body.storage)}
+
+
+@app.post("/api/points/check", dependencies=operator)
+def check_point(body: PointIn):
+    point = find_point(body)
+    if not point["incremental"]:
+        engine.get_share(body.server_id, point["storage"])  # says what to do when there is no access
+    return {"run": engine.start("check", f"Check {label(point)}", body.server_id, engine.check_run, point)}
 
 
 class ProtectIn(PointIn):

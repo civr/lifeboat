@@ -93,6 +93,9 @@ def restore_points(srv, inv=None):
     """Every backup on every backup storage of a server, newest first."""
     pve, inv = PVE(srv), inv or inventory(srv)
     names = {v["vmid"]: v["name"] for v in inv["vms"]}
+    checks = {r["volid"]: r for r in rows(
+        "SELECT json_extract(stats,'$.volid') volid, status, finished, MAX(id) FROM items "
+        "WHERE kind='check' AND status IN ('ok','failed') AND server_id=? GROUP BY volid", srv["id"])}
     points, errors = [], []
     for s in inv["storages"]:
         if "backup" not in s["content"] or not s["available"]:
@@ -109,13 +112,15 @@ def restore_points(srv, inv=None):
                 if c.get("vmid") and kind in ("qemu", "lxc"):
                     vmid = int(c["vmid"])
                     note = (c.get("notes") or "").split("\n")[0]
+                    check = checks.get(c["volid"], {})
                     points.append({
                         "server_id": srv["id"], "server": srv["name"], "node": node, "shared": s["shared"],
                         "storage": s["storage"], "volid": c["volid"], "vmid": vmid, "type": kind,
                         "name": note or names.get(vmid, ""), "time": c.get("ctime", 0),
                         "size": c.get("size", 0), "protected": bool(c.get("protected")),
                         "incremental": s["type"] == "pbs",
-                        "damaged": (c.get("verification") or {}).get("state") == "failed"})
+                        "damaged": "failed" in ((c.get("verification") or {}).get("state"), check.get("status")),
+                        "checked": check.get("finished") if check.get("status") == "ok" else None})
     return sorted(points, key=lambda p: -p["time"]), errors
 
 
@@ -226,6 +231,9 @@ class Run:
     def end(self, item, status, message=""):
         execute("UPDATE items SET status=?, message=?, finished=? WHERE id=?", status, message, time.time(), item)
 
+    def stats(self, item, **found):
+        execute("UPDATE items SET stats=? WHERE id=?", json.dumps(found), item)
+
     def check(self):
         if self.id in cancelled:
             raise Cancelled()
@@ -269,7 +277,7 @@ def _run(run, title, work, args, lock):
         notify(run.id, title, status)
 
 
-KINDS = {"backup": "Backup", "restore": "Restore", "test": "Restore test", "copy": "Cloud copy", "fetch": "Download"}
+KINDS = {"backup": "Backup", "check": "Check", "restore": "Restore", "test": "Restore test", "copy": "Cloud copy", "fetch": "Download"}
 RESULTS = {"ok": "successful", "warning": "finished with warnings", "failed": "failed"}
 
 
@@ -294,7 +302,9 @@ def mail_report(run_id, title, status):
     lines = [f"{title}: {RESULTS[status]}", ""]
     for i in items:
         took = f", {(i['finished'] - i['started']) / 60:.0f} min" if i["finished"] and i["started"] else ""
+        size = json.loads(i["stats"]).get("size") if i["kind"] == "backup" else None
         lines.append(f"- {KINDS[i['kind']]} of {i['name']}: {RESULTS.get(i['status'], i['status'])}{took}"
+                     + (f", {gib(size)}" if size else "")
                      + (f". {i['message']}" if i["message"] else ""))
     if status != "ok":
         lines += ["", "Log:", row("SELECT log FROM runs WHERE id=?", run_id)["log"][-4000:]]
@@ -367,9 +377,10 @@ def backup_vm(run, pve, vm, vmid, item, storage, mode, compress, prune, **extra)
             "vmid": vmid, "storage": storage, "mode": mode, "compress": compress,
             "prune-backups": prune, "notes-template": "{{guestname}}", **extra})
         clean = wait_task(run, pve, vm["node"], upid)
-        saved = incremental(pve, vm["node"], upid)
-        run.end(item, "ok" if clean else "warning", saved if clean else "Finished with warnings, see the log")
-        run.log(f"{vm['name']} ({vmid}): backup finished")
+        stats, message = facts(pve, vm["node"], upid, storage)
+        run.stats(item, **stats)
+        run.end(item, "ok" if clean else "warning", message if clean else "Finished with warnings, see the log")
+        run.log(f"{vm['name']} ({vmid}): backup finished" + (f", {gib(stats['size'])}" if stats.get("size") else ""))
         return "ok" if clean else "warning"
     except PVEError as e:
         run.end(item, "failed", str(e))
@@ -377,17 +388,74 @@ def backup_vm(run, pve, vm, vmid, item, storage, mode, compress, prune, **extra)
         return "failed"
 
 
-def incremental(pve, node, upid):
-    """What Proxmox says about reused data. Only a backup server gives this, and not for the first backup."""
+def facts(pve, node, upid, storage):
+    """The figures of a finished backup, from the log of Proxmox and the list of the storage, and what is worth
+    mentioning. A backup that is not on the storage did not succeed, whatever Proxmox says."""
     try:
         text = "\n".join(x.get("t", "") for x in pve.get("nodes", node, "tasks", upid, "log", limit=5000) or [])
+        content = pve.get("nodes", node, "storage", storage, "content", content="backup") or []
     except PVEError:
-        return ""  # nice to know, no reason to fail a good backup
-    found = re.search(r"reused ([\d.]+ \w+ \(\d+%\))", text)
-    if found:
-        return f"Incremental, {found[1]} was already there"
-    found = re.search(r"root\.\w+\.didx: had to backup ([\d.]+ \w+ of [\d.]+ \w+)", text)
-    return f"Incremental, {found[1]} was new" if found else ""
+        return {}, ""  # nice to know, no reason to fail a good backup
+    stats, notes = {}, []
+    # VMs: "transferred 32.00 GiB in 237 seconds"; containers: "Total bytes written: 1385953280 (1.3GiB, 27MiB/s)"
+    if m := re.search(r"transferred ([\d.]+) ([KMGT]?)i?B in (\d+) seconds", text):
+        stats.update(read=to_bytes(m[1] + m[2]), seconds=int(m[3]))
+    elif m := re.search(r"Total bytes written: (\d+)", text):
+        stats.update(read=int(m[1]))
+    if m := re.search(r"backup is sparse: ([\d.]+) ([KMGT]?)i?B", text):
+        stats.update(zero=to_bytes(m[1] + m[2]))
+    if m := re.search(r"reused ([\d.]+ \w+ \(\d+%\))", text):
+        notes.append(f"Incremental, {m[1]} was already there")
+    elif m := re.search(r"root\.\w+\.didx: had to backup ([\d.]+ \w+ of [\d.]+ \w+)", text):
+        notes.append(f"Incremental, {m[1]} was new")
+    if left := re.findall(r"exclud(?:e disk '|ing \w+ mount point )(\w+)", text):
+        notes.append(f"Not in the backup: {', '.join(left)}")
+    if m := re.search(r"creating (?:vzdump|Proxmox Backup Server) archive '([^']+)'", text):
+        name = m[1] if "Proxmox Backup Server" in m[0] else file_name(m[1])
+        made = next((c for c in content if c["volid"].endswith("/" + name)), None)
+        if not made:
+            raise PVEError(f"Proxmox reported success, but {name} is not on {storage}", 500)
+        stats["volid"] = made["volid"]
+        if name.startswith("vzdump-"):  # a backup server gives the size of the disks instead
+            stats["size"] = made.get("size", 0)
+            if not stats["size"]:
+                raise PVEError(f"Proxmox reported success, but {name} is empty", 500)
+    return stats, ". ".join(notes)
+
+
+def check_file(run, vmid, name, volid):
+    """Reads a backup back from the storage, to know that it is whole. Returns None when that is not possible."""
+    storage, file = volid.split(":")[0], file_name(volid)
+    share = row("SELECT * FROM shares WHERE server_id=? AND storage=?", run.server_id, storage)
+    why = ("a backup server checks its own backups" if not file.startswith("vzdump-") else
+           "a backup without compression has no checksum" if os.path.splitext(file)[1] not in clouds.CHECKERS else
+           f"Lifeboat cannot read {storage}. Give it access under Storage" if not share else "")
+    if why:
+        run.log(f"{name}: file not checked, {why}")
+        return None
+    run.check()
+    item = run.item("check", vmid, name)
+    run.begin(item)
+    try:
+        good = clouds.intact(clouds.share_env(share), clouds.share_path(share, file), moving(run, item), lambda: run.id in cancelled)
+    except PVEError as e:
+        run.end(item, "warning", f"The file could not be read: {e}")
+        run.log(f"WARNING  {name}: {file} could not be read: {e}")
+        return "warning"
+    run.check()
+    run.stats(item, volid=volid)
+    run.end(item, "ok" if good else "failed", "Read completely, every checksum is right" if good else "The file is damaged. Make a new backup")
+    run.log(f"{name}: {file} is whole" if good else f"ERROR  {name}: {file} is damaged")
+    return "ok" if good else "failed"
+
+
+def check_run(run, point):
+    result = check_file(run, point["vmid"], point["name"] or f"VM {point['vmid']}", point["volid"])
+    return result or "failed"
+
+
+def made(item):
+    return json.loads(row("SELECT stats FROM items WHERE id=?", item)["stats"]).get("volid")
 
 
 def quick_backup(run, vmid, storage, protect):
@@ -395,7 +463,9 @@ def quick_backup(run, vmid, storage, protect):
     srv = server(run.server_id)
     vm = next((v for v in inventory(srv)["vms"] if v["vmid"] == vmid), None)
     item = run.item("backup", vmid, vm["name"] if vm else f"VM {vmid}")
-    return backup_vm(run, PVE(srv), vm, vmid, item, storage, "snapshot", "zstd", "keep-all=1", **({"protected": 1} if protect else {}))
+    result = backup_vm(run, PVE(srv), vm, vmid, item, storage, "snapshot", "zstd", "keep-all=1", **({"protected": 1} if protect else {}))
+    checked = check_file(run, vmid, vm["name"], made(item)) if made(item) else None
+    return checked if checked in ("failed", "warning") else result
 
 
 def backup_job(run, job_id):
@@ -410,6 +480,7 @@ def backup_job(run, job_id):
     keep = json.loads(job["keep"])
     prune = ",".join(f"keep-{k}={n}" for k, n in keep.items() if n)
     todo = [(v, run.item("backup", v, vms[v]["name"] if v in vms else f"VM {v}")) for v in wanted]
+    items = dict(todo)
     run.log(f"Backing up {len(todo)} VM(s) to {job['storage']}")
     outcome = {}
     for attempt in (1, 2):
@@ -421,6 +492,11 @@ def backup_job(run, job_id):
         run.log(f"{len(todo)} VM(s) failed. Trying again in {RETRY_WAIT / 60:.0f} minutes")
         run.sleep(RETRY_WAIT)
     results = list(outcome.values())
+    # After all backups, so that a long check does not delay the next VM. A damaged file goes no further.
+    for vmid in [v for v, result in outcome.items() if result != "failed" and made(items[v])]:
+        results.append(check_file(run, vmid, vms[vmid]["name"], made(items[vmid])))
+        if results[-1] == "failed":
+            outcome[vmid] = "failed"
     good = [vms[v] for v, result in outcome.items() if result != "failed"]
     if job["cloud_id"] and good:
         start("copy", f"{job['name']} to cloud", srv["id"], copy_run, dict(job), good, lock=f"cloud{job['cloud_id']}")

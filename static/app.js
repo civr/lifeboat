@@ -70,7 +70,7 @@ const took = r => { if (!r.started) return "–"; const s = Math.round((r.finish
   return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`; };
 const STATUS = { ok: ["Success", "ok"], warning: ["Warning", "warn"], failed: ["Failed", "bad"], cancelled: ["Stopped", ""],
   running: ["Running", "run"], queued: ["Waiting", "run"], pending: ["Waiting", ""] };
-const KINDS = { backup: "Backup", restore: "Restore", test: "Restore test", copy: "Cloud copy", fetch: "Download" };
+const KINDS = { backup: "Backup", check: "File check", restore: "Restore", test: "Restore test", copy: "Cloud copy", fetch: "Download" };
 const PROTECTION = { ok: ["Protected", "ok"], stale: ["Backup is old", "warn"], nojob: ["No active job", "warn"], none: ["No backup", "bad"] };
 const tag = (map, key) => html`<span class="tag ${map[key][1]}">${map[key][0]}</span>`;
 const active = r => r && (r.status === "running" || r.status === "queued");
@@ -191,9 +191,9 @@ const VIEWS = {
   points: {
     title: "Restore points", sub: () => "Backups you can restore", key: pointKey, list: () => [...S.points, ...S.copies.map(c => ({ ...c, copy: true, volid: `${c.cloud_id}:${c.path}`, server_id: "cloud", server: c.host, storage: c.cloud }))].sort((a, b) => b.time - a.time), search: p => `${p.name} ${p.vmid} ${p.storage} ${p.server}`,
     head: ["VM", "ID", "Made on", "Size", "Storage", "Host", ""], num: [3],
-    cells: p => [html`<div class="named">${icon(p.type === "lxc" ? "lxc" : "vms")}<span>${p.name || "Unknown"}</span></div>`, p.vmid, when(p.time), size(p.size), p.copy ? html`<div class="named">${icon("clouds")}<span>${p.storage}</span></div>` : p.storage, p.server, p.copy ? html`<span class="tag">Encrypted</span>` : html`${p.damaged ? html`<span class="tag bad">Damaged</span> ` : ""}${p.protected ? html`<span class="tag">Protected</span> ` : ""}${p.incremental ? html`<span class="tag">Incremental</span>` : ""}`],
+    cells: p => [html`<div class="named">${icon(p.type === "lxc" ? "lxc" : "vms")}<span>${p.name || "Unknown"}</span></div>`, p.vmid, when(p.time), size(p.size), p.copy ? html`<div class="named">${icon("clouds")}<span>${p.storage}</span></div>` : p.storage, p.server, p.copy ? html`<span class="tag">Encrypted</span>` : html`${p.damaged ? html`<span class="tag bad">Damaged</span> ` : p.checked ? html`<span class="tag ok" title="Read back completely on ${when(p.checked)}">Checked</span> ` : ""}${p.protected ? html`<span class="tag">Protected</span> ` : ""}${p.incremental ? html`<span class="tag">Incremental</span>` : ""}`],
     empty: () => "No backups found on the connected storage.",
-    actions: p => p?.copy ? [["fetch", "Download to storage", true, "primary"]] : [["restore", "Restore", p, "primary"], ["test", "Test restore", p], ["protect", p?.protected ? "Remove protection" : "Protect", p], ["del-point", "Delete", p && !p.protected, "danger"]] },
+    actions: p => p?.copy ? [["fetch", "Download to storage", true, "primary"]] : [["restore", "Restore", p, "primary"], ["test", "Test restore", p], ["check", "Check file", p && !p.incremental], ["protect", p?.protected ? "Remove protection" : "Protect", p], ["del-point", "Delete", p && !p.protected, "danger"]] },
   clouds: {
     title: "Cloud", sub: () => "Encrypted copies outside your network", key: c => c.id, list: () => S.clouds, num: [3, 4],
     head: ["Name", "Type", "Location", "Copies", "Size", "Upload limit", "Checked"],
@@ -219,8 +219,8 @@ const VIEWS = {
     actions: () => [["nimbus", S.nimbus.url ? "Change Nimbus connection" : "Connect Nimbus", true, S.nimbus.url ? "" : "primary"]] },
   history: {
     title: "History", sub: () => "Backups, restores, tests and copies", key: r => r.id, list: () => S.runs, search: r => r.title,
-    head: ["Name", "Type", "Result", "Started", "Duration", "Progress"],
-    cells: r => [r.title, KINDS[r.kind], tag(STATUS, r.status), when(r.started || r.queued), took(r), `${r.done} of ${r.total}`],
+    head: ["Name", "Type", "Result", "Started", "Duration", "Size", "Progress"], num: [5],
+    cells: r => [r.title, KINDS[r.kind], tag(STATUS, r.status), when(r.started || r.queued), took(r), r.size ? size(r.size) : "–", `${r.done} of ${r.total}`],
     empty: () => "Nothing has run yet.",
     detail: r => runDetail(r.id),
     actions: r => [["stop-run", "Stop", active(r)]] },
@@ -230,8 +230,18 @@ const VIEWS = {
 function runDetail(id) {
   if (runInfo?.id !== id) { loadRun(id); return ["Loading", ""]; }
   const r = runInfo;
-  return [html`${r.title} ${tag(STATUS, r.status)}`, html`${r.items.length ? html`<table><tr><th>VM<th>Action<th>Result<th>Duration<th>Message</tr>${r.items.map(i =>
-    html`<tr><td>${i.name}<td>${KINDS[i.kind]}<td>${tag(STATUS, i.status)}<td class="time">${took(i)}<td>${i.message}</tr>`)}</table>` : ""}<pre>${r.log || "No log yet."}</pre>`];
+  const data = r.items.some(i => i.stats.read || i.stats.size);
+  return [html`${r.title} ${tag(STATUS, r.status)}`, html`${data ? figures(r.items) : ""}${r.items.length ? html`<table><tr><th>VM<th>Action<th>Result<th>Duration${data ? html`<th class="num">Read<th class="num">Speed<th class="num">Size` : ""}<th>Message</tr>${r.items.map(({ stats: s, ...i }) =>
+    html`<tr><td>${i.name}<td>${KINDS[i.kind]}<td>${tag(STATUS, i.status)}<td class="time">${took(i)}${data ? html`<td class="num">${s.read ? size(s.read) : ""}<td class="num">${s.read && s.seconds ? `${size(s.read / s.seconds)}/s` : ""}<td class="num">${s.size ? size(s.size) : ""}` : ""}<td>${i.message}</tr>`)}</table>` : ""}<pre>${r.log || "No log yet."}</pre>`];
+}
+/** What a backup run moved, and whether the files were read back. */
+function figures(items) {
+  const all = items.filter(i => i.kind === "backup"), checks = items.filter(i => i.kind === "check"), sum = (list, k) => list.reduce((n, i) => n + (i.stats[k] || 0), 0);
+  const read = sum(all, "read"), stored = sum(all, "size"), empty = sum(all, "zero"), timed = all.filter(i => i.stats.seconds), seconds = sum(timed, "seconds"), good = checks.filter(i => i.status === "ok").length;
+  const box = (label, value, note) => html`<div><small>${label}</small><b>${value}</b><em>${note}</em></div>`;
+  return html`<div class="figures">${box("Backed up", `${all.filter(i => ["ok", "warning"].includes(i.status)).length} of ${all.length}`, all.length === 1 ? "VM" : "VMs")}
+    ${box("Read from disks", read ? size(read) : "–", empty ? `${size(empty)} of it empty` : "")}${box("Stored", stored ? size(stored) : "–", stored && read ? `${Math.max(1, Math.round(stored / read * 100))}% of what was read` : "")}
+    ${box("Speed", seconds ? `${size(sum(timed, "read") / seconds)}/s` : "–", seconds ? "while reading" : "")}${box("Files checked", checks.length ? `${good} of ${checks.length}` : "None", checks.length ? good === checks.length ? "read back and whole" : checks.some(active) ? "busy" : "see the messages" : "see the log")}</div>`;
 }
 async function loadRun(id) {
   if (loadRun.busy === id) return;
@@ -659,6 +669,7 @@ const ACTIONS = {
   test: p => { const targets = vmStorages(p.server_id, p.type, p.node);
     dialog(`Test restore of ${p.name || "VM " + p.vmid}`, html`<p>Lifeboat restores this backup to a temporary VM without network, boots it, checks it and removes it again. The original VM is not touched.</p>${select("Temporary storage", "storage", targets.map(s => [s.storage, storageText(s)]))}`, "Start test", async f => {
       showRun((await api("points/test", { server_id: p.server_id, volid: p.volid, storage: f.get("storage") || "" })).run); }); },
+  check: async p => { showRun((await api("points/check", { server_id: p.server_id, volid: p.volid })).run); await refresh(); },
   "del-point": p => confirm("Delete restore point", `The backup of ${p.name || "VM " + p.vmid} made on ${when(p.time)} is deleted for good. This cannot be undone.`, "Delete", () => api("points/delete", { server_id: p.server_id, volid: p.volid })),
 };
 

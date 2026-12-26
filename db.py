@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   kind TEXT NOT NULL, server_id INTEGER NOT NULL, vmid INTEGER NOT NULL, name TEXT NOT NULL,
-  status TEXT NOT NULL, message TEXT NOT NULL DEFAULT '', started REAL, finished REAL);
+  status TEXT NOT NULL, message TEXT NOT NULL DEFAULT '', started REAL, finished REAL,
+  stats TEXT NOT NULL DEFAULT '{}');  -- JSON: volid, size, read, zero, seconds
 CREATE TABLE IF NOT EXISTS clouds (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, type TEXT NOT NULL,
   settings TEXT NOT NULL, key TEXT NOT NULL, upload_limit INTEGER NOT NULL DEFAULT 0, synced REAL);
@@ -90,3 +91,5 @@ def init():
         for column in ("cloud_id INTEGER REFERENCES clouds(id)", "cloud_keep INTEGER"):  # added after the first version
             if column.split()[0] not in have:
                 con.execute(f"ALTER TABLE jobs ADD COLUMN {column}")
+        if "stats" not in {r["name"] for r in con.execute("PRAGMA table_info(items)")}:
+            con.execute("ALTER TABLE items ADD COLUMN stats TEXT NOT NULL DEFAULT '{}'")

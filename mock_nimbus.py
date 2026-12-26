@@ -1,6 +1,7 @@
 """Imitates Nimbus with Proxmox hosts behind it, as far as Lifeboat uses them. For tests only."""
 import json
 import os
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -64,7 +65,8 @@ class Proxmox:
                 t.update(end=0, exit="interrupted by signal", work=None)
                 return None
             if p[2] == "log":
-                return [{"n": 1, "t": t.get("log") or f"ERROR: {t['exit']}"}]
+                text = t["log"]() if t.get("log") and "error" not in t["exit"] else f"ERROR: {t['exit']}"
+                return [{"n": i, "t": line} for i, line in enumerate(text.split("\n"), 1)]
             if time.time() < t["end"]:
                 return {"status": "running"}
             if t["work"]:
@@ -76,8 +78,7 @@ class Proxmox:
             vmid = int(q["vmid"])
             earlier = any(b["vmid"] == vmid and b["volid"].startswith(q["storage"] + ":") for b in self.backups.values())
             upid = self.task("vzdump", vmid, lambda: self.add_backup(vmid, q["storage"], protected=int(q.get("protected", 0))))
-            if earlier and self.storages[q["storage"]]["type"] == "pbs":
-                self.tasks[upid]["log"] = "INFO: backup was done incrementally, reused 59.41 GiB (99%)"
+            self.tasks[upid]["log"] = lambda: self.log(vmid, q["storage"], earlier)
             return upid
         if p == ["vzdump", "extractconfig"]:
             return self.backups[q["volume"]]["config"] + "\n[snap1]\nmemory: 999999\n"
@@ -132,6 +133,20 @@ class Proxmox:
             return {}
         raise Exception(f"mock: unknown call {method} {p}")
 
+    def log(self, vmid, storage, earlier):
+        """What vzdump writes, as far as Lifeboat reads it."""
+        name = next((v for v in reversed(self.backups) if v.startswith(storage + ":") and self.backups[v]["vmid"] == vmid), "").split(":backup/", 1)[-1]
+        if not name:
+            return "INFO: nothing"
+        if self.storages[storage]["type"] == "pbs":
+            return f"INFO: creating Proxmox Backup Server archive '{name}'" + ("\nINFO: backup was done incrementally, reused 59.41 GiB (99%)" if earlier else "")
+        config, lines = self.guests[vmid]["config"], [f"INFO: creating vzdump archive '/mnt/pve/{storage}/dump/{name}'"]
+        if self.guests[vmid]["type"] == "lxc":
+            return "\n".join(lines + ["INFO: Total bytes written: 7853649920 (7.4GiB, 69MiB/s)"])
+        lines += [f"INFO: exclude disk '{k}' '{v.split(',')[0]}' (backup=no)" for k, v in config.items() if "backup=0" in v]
+        return "\n".join(lines + ["INFO: backup is sparse: 26.36 GiB (82%) total zero data", "INFO: transferred 32.00 GiB in 64 seconds (512.0 MiB/s)",
+                                  "INFO: archive file size: 1.97GB"])
+
     def add_backup(self, vmid, storage, at=None, size=None, protected=0):
         at = at or time.time()
         g = self.guests[vmid]
@@ -143,7 +158,7 @@ class Proxmox:
                                "config": "\n".join(f"{k}: {v}" for k, v in g["config"].items())}
         if self.dump and "/vzdump-" in volid:  # the same files as Lifeboat sees them over the share
             self.dump.mkdir(parents=True, exist_ok=True)
-            (self.dump / volid.rsplit("/", 1)[1]).write_bytes(os.urandom(200_000))
+            (self.dump / volid.rsplit("/", 1)[1]).write_bytes(subprocess.run(["zstd", "-qc"], input=os.urandom(200_000), capture_output=True, check=True).stdout)
         return volid
 
 
