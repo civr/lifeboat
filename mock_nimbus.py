@@ -29,6 +29,7 @@ class Proxmox:
         }
         self.backups = {}
         self.stuck = False  # tasks do not react to stop
+        self.locked = set()  # VMs with the lock of a backup
         self.quiet, self.mailed = ("auto", "legacy-sendmail", "notification-system", "none"), []
     @staticmethod
     def vm(kind, name, **config):
@@ -72,7 +73,7 @@ class Proxmox:
                     part = int(100 * (1 - (t["end"] - time.time()) / self.task_time))
                     line = f"INFO: {part:3d}% ({32 * part / 100:.1f} GiB of 32.0 GiB) in {part}s, read: 512.0 MiB/s, write: 61.0 MiB/s"
                     return [{"n": 1, "t": "INFO:   0% (0.0 B of 32.0 GiB) in 0s, read: 0 B/s, write: 0 B/s"}, {"n": 2, "t": line}]
-                text = t["log"]() if t.get("log") and "error" not in t["exit"] else f"ERROR: {t['exit']}"
+                text = t["log"]() if t.get("log") and "error" not in t["exit"] else t.get("reason") or f"ERROR: {t['exit']}"
                 return [{"n": i, "t": line} for i, line in enumerate(text.split("\n"), 1)]
             if time.time() < t["end"]:
                 return {"status": "running"}
@@ -90,6 +91,8 @@ class Proxmox:
             earlier = any(b["vmid"] == vmid and b["volid"].startswith(q["storage"] + ":") for b in self.backups.values())
             upid = self.task("vzdump", vmid, lambda: self.add_backup(vmid, q["storage"], protected=int(q.get("protected", 0))))
             self.tasks[upid]["log"] = lambda: self.log(vmid, q["storage"], earlier)
+            if q["vmid"] in self.locked:
+                self.tasks[upid].update(exit="job errors", work=None, reason=f"ERROR: Backup of VM {vmid} failed - VM is locked (backup)")
             return upid
         if p == ["vzdump", "extractconfig"]:
             return self.backups[q["volume"]]["config"] + "\n[snap1]\nmemory: 999999\n"
@@ -179,7 +182,7 @@ class Nimbus:
     def __init__(self, hosts, port=0):
         self.hosts, self.down = hosts, False
         self.shares, self.share_problem = {}, None  # the disks Nimbus carries backups to
-        self.killed, self.kill_works = [], True
+        self.killed, self.kill_works, self.unlock_problem = [], True, None
         nimbus = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -214,6 +217,11 @@ class Nimbus:
                     if nimbus.kill_works:
                         host[1].tasks[body["upid"]].update(end=0, exit="unexpected status", work=None)
                     return self.reply(200, {"gone": nimbus.kill_works})
+                if self.command == "POST" and url.path.endswith("/unlock"):
+                    if nimbus.unlock_problem:
+                        return self.reply(409, {"detail": nimbus.unlock_problem})
+                    host[1].locked.discard(str(body["vmid"]))
+                    return self.reply(200, {})
                 call = body or {"method": "GET", **json.loads(parse_qs(url.query)["q"][0])}
                 params = {k: str(v) for k, v in call["params"].items()}  # Proxmox gets a form, so only text
                 host[1].calls.append((call["method"], "/".join(call["path"]), params))

@@ -30,7 +30,13 @@ DISK = re.compile(r"^(scsi|virtio|sata|ide|efidisk|tpmstate|rootfs|mp)\d*$")
 
 locks = defaultdict(threading.Lock)  # one run at a time per server, and one copy at a time per cloud
 cancelled = set()  # runs that must stop
+retry_at = {}  # runs that wait for a second try, and until when
 killed = set()  # and those of which the task in Proxmox does not listen to that
+
+
+def waits(run_id):
+    """What a running run is waiting for, beyond the work itself."""
+    return {"stopping": run_id in cancelled, "retry_at": retry_at.get(run_id)}
 
 
 class Cancelled(Exception):
@@ -228,7 +234,7 @@ class Run:
                        self.id, kind, self.server_id, vmid, name, status)
 
     def begin(self, item):
-        execute("UPDATE items SET status='running', started=? WHERE id=?", time.time(), item)
+        execute("UPDATE items SET status='running', message='', started=? WHERE id=?", time.time(), item)
 
     def end(self, item, status, message=""):
         execute("UPDATE items SET status=?, message=?, finished=? WHERE id=?", status, message, time.time(), item)
@@ -396,9 +402,11 @@ def wait_task(run, pve, node, upid, cancellable=True, item=None):
     if result == "OK":
         return True
     try:
-        lines = pve.get("nodes", node, "tasks", upid, "log", limit=5000) or []
-        for line in [x.get("t", "") for x in lines][-12:]:
+        lines = [x.get("t", "") for x in pve.get("nodes", node, "tasks", upid, "log", limit=5000) or []]
+        for line in lines[-12:]:
             run.log(f"    {line}")
+        # "job errors" says nothing; the reason is a few lines up.
+        result = next((m[1] for x in lines if (m := re.search(r"ERROR: Backup of VM \d+ failed - (.+)", x))), result)
     except PVEError:
         pass
     if result.startswith("WARNINGS"):
@@ -437,12 +445,22 @@ def backup_vm(run, pve, vm, vmid, item, storage, mode, compress, prune, **extra)
         if not vm:
             raise PVEError("This VM no longer exists on the host", 404)
         run.log(f"{vm['name']} ({vmid}): backup started")
-        upid = start_vzdump(pve, vm["node"], {
-            "vmid": vmid, "storage": storage, "mode": mode, "compress": compress,
-            "prune-backups": prune, "notes-template": "{{guestname}}", **extra})
-        if vm["type"] == "lxc":
-            execute("UPDATE items SET message='Proxmox gives no percentage for a container' WHERE id=?", item)
-        clean = wait_task(run, pve, vm["node"], upid, item=item)
+        def once():
+            upid = start_vzdump(pve, vm["node"], {
+                "vmid": vmid, "storage": storage, "mode": mode, "compress": compress,
+                "prune-backups": prune, "notes-template": "{{guestname}}", **extra})
+            if vm["type"] == "lxc":
+                execute("UPDATE items SET message='Proxmox gives no percentage for a container' WHERE id=?", item)
+            return upid, wait_task(run, pve, vm["node"], upid, item=item)
+        try:
+            upid, clean = once()
+        except PVEError as e:
+            if "is locked (backup)" not in str(e):
+                raise
+            # Left by a backup that was broken off. Nimbus refuses while another one runs.
+            nimbus("POST", f"hosts/{run.server_id}/unlock", {"node": vm["node"], "vmid": vmid}, timeout=90)
+            run.log(f"{vm['name']} ({vmid}): was still locked by an earlier backup that was broken off. Unlocked, trying again")
+            upid, clean = once()
         stats, message = facts(pve, vm["node"], upid, storage)
         run.stats(item, **stats)
         run.end(item, "ok" if clean else "warning", message if clean else "Finished with warnings, see the log")
@@ -565,7 +583,14 @@ def backup_job(run, job_id):
         if attempt == 2 or not todo:
             break
         run.log(f"{len(todo)} VM(s) failed. Trying again in {RETRY_WAIT / 60:.0f} minutes")
-        run.sleep(RETRY_WAIT)
+        retry_at[run.id] = time.time() + RETRY_WAIT
+        at = datetime.fromtimestamp(retry_at[run.id], TZ).strftime("%H:%M")
+        for _, item in todo:
+            execute("UPDATE items SET status='pending', message=message||?, started=NULL, finished=NULL WHERE id=?", f". Second try at {at}", item)
+        try:
+            run.sleep(RETRY_WAIT)
+        finally:
+            retry_at.pop(run.id, None)
     results = list(outcome.values())
     # After all backups, so that a long check does not delay the next VM. A damaged file goes no further.
     for vmid in [v for v, result in outcome.items() if result != "failed" and made(items[v])]:

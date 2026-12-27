@@ -248,7 +248,7 @@ def load_jobs():
         j["days"], j["keep"], j["enabled"] = json.loads(j["days"]), json.loads(j["keep"]), bool(j["enabled"])
         j["last"] = db.row("SELECT id,status,started,finished FROM runs WHERE job_id=? ORDER BY id DESC", j["id"])
         if j["last"]:
-            j["last"]["stopping"] = j["last"]["id"] in engine.cancelled
+            j["last"].update(engine.waits(j["last"]["id"]))
     return jobs
 
 
@@ -308,7 +308,7 @@ def state(fresh: bool = False, session: dict = Depends(signed_in)):
                    "(SELECT COUNT(*) FROM items i WHERE i.run_id=r.id AND i.status NOT IN ('pending','running')) done "
                    "FROM runs r ORDER BY r.id DESC LIMIT 200")
     return {"servers": servers, "vms": vms, "points": points, "jobs": jobs,
-            "runs": [{**r, "stopping": r["id"] in engine.cancelled} for r in runs],
+            "runs": [{**r, **engine.waits(r["id"])} for r in runs],
             "user": {"name": session["name"], "sso": bool(session["id_token"]), "role": session["role"]},
             "sso": sso_settings() if manages else None, "webhook": db.setting("webhook") if manages else None,
             "mail": mail_settings() if manages else None, "copies": copies,
@@ -324,7 +324,7 @@ def run_detail(run_id: int):
         raise HTTPException(404, "This run no longer exists")
     found.pop("test_vm")
     items = db.rows("SELECT * FROM items WHERE run_id=? ORDER BY id", run_id)
-    return {**found, "stopping": run_id in engine.cancelled, "items": [{**i, "stats": json.loads(i["stats"])} for i in items]}
+    return {**found, **engine.waits(run_id), "items": [{**i, "stats": json.loads(i["stats"])} for i in items]}
 
 
 class StopIn(BaseModel):

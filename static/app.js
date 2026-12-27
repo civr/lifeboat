@@ -23,7 +23,9 @@ let S = null, view = "overview", open = "", picked = {}, filter = "", timer = nu
 async function api(path, body, method) {
   const res = await fetch("/api/" + path, {
     method: method || (body ? "POST" : "GET"),
-    headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined,
+    signal: body || method ? undefined : AbortSignal.timeout(90000),  // one lost answer would otherwise freeze the screen for good
+  }).catch(() => { throw new Error("Lifeboat does not answer"); });
   const data = await res.json().catch(() => ({}));
   if (res.ok) return data;
   if (res.status === 401 && path !== "login") showLogin();
@@ -63,6 +65,7 @@ function tell(before) {
 }
 
 // ---------- formatting ----------
+const clock = t => new Date(t * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 const when = t => t ? new Date(t * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
   year: new Date(t * 1000).getFullYear() === new Date().getFullYear() ? undefined : "numeric" }) : "–";
 const size = n => { let u = 0; while (n >= 1024 && u < 4) { n /= 1024; u++; } return `${n.toFixed(n < 10 && u ? 1 : 0)} ${["B", "KiB", "MiB", "GiB", "TiB"][u]}`; };
@@ -72,7 +75,7 @@ const STATUS = { ok: ["Success", "ok"], warning: ["Warning", "warn"], failed: ["
   stopping: ["Stopping", "warn"], running: ["Running", "run"], queued: ["Waiting", "run"], pending: ["Waiting", ""] };
 const KINDS = { backup: "Backup", check: "File check", restore: "Restore", test: "Restore test", copy: "Cloud copy", fetch: "Download" };
 const PROTECTION = { ok: ["Protected", "ok"], stale: ["Backup is old", "warn"], nojob: ["No active job", "warn"], none: ["No backup", "bad"] };
-const result = r => tag(STATUS, r.stopping && active(r) ? "stopping" : r.status);
+const result = r => r.retry_at && !r.stopping ? html`<span class="tag warn">Second try at ${clock(r.retry_at)}</span>` : tag(STATUS, r.stopping && active(r) ? "stopping" : r.status);
 const stopButton = r => ["stop-run", r?.stopping ? "Force kill" : "Stop", r && active(r), r?.stopping ? "danger" : ""];
 const tag = (map, key) => html`<span class="tag ${map[key][1]}">${map[key][0]}</span>`;
 const active = r => r && ["running", "queued", "pending"].includes(r.status);

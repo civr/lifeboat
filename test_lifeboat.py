@@ -158,6 +158,31 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual(r["status"], "cancelled")
         self.assertTrue(any(m == "DELETE" and "/tasks/" in p for m, p, _ in self.pve.calls))
 
+    def test_second_try_is_visible(self):
+        self.pve.fail[("vzdump", 100)] = "job errors"
+        with mock.patch.object(engine, "RETRY_WAIT", 1.5):
+            jid = self.ok("POST", "jobs", **self.job(vmids=[100, 101]))["id"]
+            run = self.ok("POST", f"jobs/{jid}/run")["run"]
+            until = time.time() + 5
+            while not (r := self.ok("GET", f"runs/{run}"))["retry_at"] and time.time() < until:
+                time.sleep(0.05)
+            self.assertEqual([(i["status"], "Second try at" in i["message"]) for i in r["items"]], [("pending", True), ("ok", False)])
+            state = self.ok("GET", "state")
+            self.assertTrue(state["runs"][0]["retry_at"] and next(j for j in state["jobs"] if j["id"] == jid)["last"]["retry_at"])
+            del self.pve.fail[("vzdump", 100)]
+            r = self.wait(run)
+        self.assertEqual((r["status"], r["retry_at"], r["items"][0]["message"]), ("ok", None, ""))
+
+    def test_leftover_lock(self):
+        self.pve.locked = {"100"}
+        r = self.run_job(vmids=[100])
+        self.assertEqual((r["status"], r["items"][0]["status"], self.pve.locked), ("ok", "ok", set()), r["log"])
+        self.assertIn("Unlocked, trying again", r["log"])
+        self.pve.locked, self.nimbus.unlock_problem = {"100"}, "Another backup is running on pve1"
+        r = self.run_job(vmids=[100], name="again")
+        self.assertEqual((r["status"], self.pve.locked), ("failed", {"100"}))
+        self.assertIn("Another backup is running", r["items"][0]["message"])
+
     def test_force_kill(self):
         self.connect_folder()
         self.pve.task_time, self.pve.stuck = 30, True
