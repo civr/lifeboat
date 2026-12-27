@@ -8,6 +8,7 @@ Backup console for Proxmox VE, in one small Docker container. It works through *
 - **Incremental backups**, with Proxmox Backup Server as storage behind it
 - **Restore** as a new VM; an existing VM is never overwritten
 - **File check** after every backup: reads the file back and compares its checksums, with [size, speed and result per VM](docs/usage.md#report-of-a-run)
+- **A warning when a backup is suddenly much larger or smaller** than the one before it, a sign of ransomware or lost data
 - **Restore tests**: boots a backup without network, checks it and removes it again
 - **A disk of the machine that runs Lifeboat** as backup storage, next to a NAS or USB disk
 - **Encrypted copies** in SharePoint, OneDrive for work or Google Drive

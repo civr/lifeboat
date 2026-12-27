@@ -463,9 +463,13 @@ def backup_vm(run, pve, vm, vmid, item, storage, mode, compress, prune, **extra)
             upid, clean = once()
         stats, message = facts(pve, vm["node"], upid, storage)
         run.stats(item, **stats)
-        run.end(item, "ok" if clean else "warning", message if clean else "Finished with warnings, see the log")
+        odd = odd_size(run, vmid, item, stats)
+        if odd:
+            run.log(f"WARNING  {vm['name']} ({vmid}): {odd}")
+        run.end(item, "ok" if clean and not odd else "warning",
+                ". ".join(filter(None, [odd, message if clean else "Finished with warnings, see the log"])))
         run.log(f"{vm['name']} ({vmid}): backup finished" + (f", {gib(stats['size'])}" if stats.get("size") else ""))
-        return "ok" if clean else "warning"
+        return "ok" if clean and not odd else "warning"
     except PVEError as e:
         run.end(item, "failed", str(e))
         run.log(f"ERROR  VM {vmid}: {e}")
@@ -479,6 +483,22 @@ def backup_vm(run, pve, vm, vmid, item, storage, mode, compress, prune, **extra)
             except (PVEError, OSError) as e:
                 run.log(f"WARNING  A half backup file may be left on {storage}: {e}")
         raise
+
+
+def odd_size(run, vmid, item, stats):
+    """Says so when a backup is at least half larger or smaller than the one before it: encrypted data does not
+    compress, and lost data leaves a small file. Not for a backup server, which gives no size per backup."""
+    if not stats.get("size"):
+        return ""
+    # Only the same kind of file: another compression gives another size.
+    before = row("SELECT json_extract(stats,'$.size') size FROM items WHERE kind='backup' AND server_id=? AND vmid=? AND id<>? "
+                 "AND status IN ('ok','warning') AND json_extract(stats,'$.size')>0 AND json_extract(stats,'$.volid') LIKE ? "
+                 "ORDER BY id DESC LIMIT 1", run.server_id, vmid, item, "%" + os.path.splitext(stats["volid"])[1])
+    now, was = stats["size"], before["size"] if before else 0
+    if not was or abs(now - was) < 1024 ** 3 or was / 2 < now < was * 1.5:
+        return ""
+    return (f"Much {'larger' if now > was else 'smaller'} than the backup before it: {gib(now)}, was {gib(was)}. "
+            "If you did not expect this, protect an older backup and check the VM")
 
 
 def facts(pve, node, upid, storage):

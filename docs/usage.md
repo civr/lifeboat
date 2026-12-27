@@ -67,6 +67,8 @@ Under **History**, choose a run. The same report is under the job itself.
 | Files checked | Backup files that were read back completely with the right checksums |
 
 - **Not in the backup** names the disks for which **Backup** is turned off in Proxmox.
+- **Much larger** or **Much smaller than the backup before it** is a warning: the size changed by half or more, and by at least 1 GiB. It can be normal, for example after a new disk or a large clean-up. It can also mean that ransomware encrypted the VM, because encrypted data hardly compresses, or that data is gone. If you did not expect it, first **Protect** an older restore point, so that no clean-up removes it, and then look at the VM. The next backup is compared with this one, so the warning comes once.
+- Lifeboat cannot see this on a backup server, which gives no size per backup, and it says little when most of the data hardly compresses anyway, such as films and photos.
 - **Checked** or **Damaged** also shows under **Restore points**. A VM whose only backup is damaged does not count as protected.
 - **Check file**, on a restore point, reads an older backup again.
 

@@ -30,6 +30,7 @@ class Proxmox:
         self.backups = {}
         self.stuck = False  # tasks do not react to stop
         self.locked = set()  # VMs with the lock of a backup
+        self.sizes = {}  # VM ID: size of its next backup, else 12 GiB
         self.quiet, self.mailed = ("auto", "legacy-sendmail", "notification-system", "none"), []
     @staticmethod
     def vm(kind, name, **config):
@@ -89,7 +90,7 @@ class Proxmox:
             self.mailed.append(bool(modes) and q.get("notification-mode") not in ("none", "legacy-sendmail"))
             vmid = int(q["vmid"])
             earlier = any(b["vmid"] == vmid and b["volid"].startswith(q["storage"] + ":") for b in self.backups.values())
-            upid = self.task("vzdump", vmid, lambda: self.add_backup(vmid, q["storage"], protected=int(q.get("protected", 0))))
+            upid = self.task("vzdump", vmid, lambda: self.add_backup(vmid, q["storage"], size=self.sizes.get(vmid), protected=int(q.get("protected", 0))))
             self.tasks[upid]["log"] = lambda: self.log(vmid, q["storage"], earlier)
             if q["vmid"] in self.locked:
                 self.tasks[upid].update(exit="job errors", work=None, reason=f"ERROR: Backup of VM {vmid} failed - VM is locked (backup)")

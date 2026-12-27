@@ -337,6 +337,27 @@ class Lifeboat(unittest.TestCase):
         self.assertEqual(r["status"], "failed")
         self.assertIn("is not on nas-backup", r["items"][0]["message"])
 
+    def test_odd_size(self):
+        G = 1024 ** 3
+        jid = self.ok("POST", "jobs", **self.job(vmids=[101, 110]))["id"]
+        def go(size, small=G // 10):
+            self.pve.sizes = {101: size, 110: small}
+            r = self.wait(self.ok("POST", f"jobs/{jid}/run")["run"])
+            time.sleep(1.1)  # the file is named after the second
+            return r
+        self.assertEqual(go(12 * G)["status"], "ok")  # nothing to compare with
+        self.assertEqual(go(17 * G, G // 2)["status"], "ok")  # normal growth, and a small container that doubles
+        r = go(30 * G)
+        self.assertEqual((r["status"], [i["status"] for i in r["items"]]), ("warning", ["warning", "ok"]))
+        self.assertIn("Much larger than the backup before it: 30.0 GiB, was 17.0 GiB", r["items"][0]["message"])
+        self.assertIn("Not in the backup: scsi1", r["items"][0]["message"])
+        self.assertIn("WARNING  docker01 (101): Much larger", r["log"])
+        self.assertIn("Much smaller", go(15 * G)["items"][0]["message"])
+        self.assertEqual(go(15 * G)["status"], "ok")
+        # Another compression is not comparable.
+        db.run("UPDATE items SET stats=replace(stats,'.zst','.lzo')")
+        self.assertEqual(go(40 * G)["status"], "ok")
+
     def test_progress(self):
         run = engine.Run(db.run("INSERT INTO runs (kind,title,server_id,status,queued) VALUES ('backup','x',7,'ok',1)"), 7)
         item = run.item("backup", 101, "web", "running")
